@@ -80,7 +80,6 @@ const WEIGHTS = [400, 500, 600, 700]
 // Blocked turns, boundary no-ops, selection locks and reflows never emit turned.
 const performTurn = async forward => {
     if (annotations.locked()) return false
-    invalidateStartupTarget()
     const before = lastCfi
     const version = navVersion
     const epoch = layoutEpoch
@@ -96,6 +95,10 @@ const performTurn = async forward => {
         navigationBusy === 0 &&
         !annotations.locked() && !!after && !!before && after !== before
     if (changed) {
+        // Only a committed user turn invalidates the startup target. A turn
+        // discarded by a layout anchor leaves the target available so the
+        // restored page can be reconciled after that layout settles.
+        invalidateStartupTarget()
         send('turned', { changed: true, forward, cfi: after, chapterChanged: lastTurnChapter, picture: lastTurnPicture })
         return true
     }
