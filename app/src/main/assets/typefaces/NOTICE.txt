@@ -1,0 +1,15 @@
+SIWU Reader • bundled typefaces
+
+Noto Serif CJK SC Regular 2.003
+© 2017-2024 Adobe (http://www.adobe.com/).
+SHA-256 2a2eae2628df83556c54018c41e20fa532c1b862c5256ae8b3f23feb918d12ca
+https://github.com/notofonts/noto-cjk/blob/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Serif/OTF/SimplifiedChinese/NotoSerifCJKsc-Regular.otf
+
+Noto Sans CJK SC Regular 2.004
+© 2014-2021 Adobe (http://www.adobe.com/).
+SHA-256 2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b
+https://github.com/notofonts/noto-cjk/blob/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf
+
+These unmodified fonts are distributed under the SIL Open Font License 1.1.
+See OFL.txt in this directory. The license text is identical in both upstream directories (Serif/LICENSE and Sans/LICENSE).
+SHA-256 6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2
