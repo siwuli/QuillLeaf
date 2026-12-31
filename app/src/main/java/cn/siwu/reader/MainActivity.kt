@@ -232,7 +232,7 @@ fun Exception.explain()=when(this) {
         if(state!="已下载" && !state.downloading()) db.request(listOf(b))
     }
     val requested=books.firstOrNull {it.key==target}
-    val status=if(tick>=0)requested?.let {db.status(it)} else null
+    val status=remember(tick,requested){requested?.let {db.status(it)}}
     LaunchedEffect(target,status,requested?.key) {
         val b=requested ?: run {target=null;return@LaunchedEffect}
         if(status?.downloading()==true)return@LaunchedEffect
@@ -250,14 +250,19 @@ fun Exception.explain()=when(this) {
         }
     }
     conflict?.let {b->
-        val remote=db.obj("pos:"+b.key).getJSONObject("conflict")
+        val remote=db.obj("pos:"+b.key).optJSONObject("conflict")
+        if(remote==null){LaunchedEffect(b){conflict=null};return}
+        val local=db.position(b)
+        val chapter=db.obj("anchor:"+b.key).takeIf {it.str("cfi")==local.cfi}?.str("name").orEmpty()
+        val details=listOf(b.title,"本机  %.1f%%".format(local.percent)+"  "+chapter,localDate(local.time),
+            "服务器  %.1f%%".format(remote.optDouble("percentage")),localDate(remote.str("time"))).filter(String::isNotBlank).joinToString("\n")
         if(ink) {
             BackHandler { conflict=null }
             Box(Modifier.fillMaxSize().safeDrawingPadding().background(Color.White),contentAlignment=Alignment.Center) {
                 Column(Modifier.widthIn(max=450.dp).padding(28.dp).border(2.dp,Color.Black).padding(20.dp),
                     verticalArrangement=Arrangement.spacedBy(16.dp)) {
                     Text("两端进度不同",fontSize=23.sp,fontWeight=FontWeight.Bold)
-                    Text(b.title,maxLines=2)
+                    Text(details)
                     OutlinedButton({db.resolve(b,false);conflict=null;open(b)},Modifier.fillMaxWidth()) {
                         Text("从服务器续读   %.1f%%".format(remote.optDouble("percentage")))
                     }
@@ -269,12 +274,13 @@ fun Exception.explain()=when(this) {
             }
             return
         }
-        AlertDialog(onDismissRequest={conflict=null},title={Text("两端进度不同")},text={Text("本机 %.1f%%   ·   服务器 %.1f%%".format(db.position(b).percent,remote.optDouble("percentage")))},
+        AlertDialog(onDismissRequest={conflict=null},title={Text("两端进度不同")},text={Text(details)},
             confirmButton={TextButton({db.resolve(b,false);conflict=null;open(b)}){Text("从服务器续读")}},
             dismissButton={TextButton({db.resolve(b,true);conflict=null;open(b)}){Text("保留本机")}})
     }
+    var filters by remember(section,group,prefs){mutableStateOf(false)}
     BackHandler(enabled=prefs||group!=""||section!=0) {
-        when {prefs->prefs=false;group!=""->group="";else->section=0}
+        when {prefs->prefs=false;group!=""->group="";filters->filters=false;else->section=0}
     }
     val sections=listOf("首页","书库","离线")
     val tabs=listOf("系列","单卷","作者","书架","分类","标签")
@@ -293,39 +299,34 @@ fun Exception.explain()=when(this) {
             }
         }
         if(prefs) {
-            Text(if(db.standalone)"本地书库" else db.vault.get(db.id)?.str("user").orEmpty())
-            DeviceControls()
-            TextButton(logout){Text(if(db.standalone)"切换到服务器" else "退出账号")}
-            DavPanel(db,tick)
+            SettingsPage(db,tick,books,logout)
             return@Column
         }
         if(msg!="") Text(msg,Modifier.padding(vertical=5.dp),color=MaterialTheme.colorScheme.primary)
         if(section==1 && group=="") {
             OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),placeholder={Text("搜索书名、作者、分类")},singleLine=true,shape=RoundedCornerShape(16.dp))
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                tabs.forEachIndexed {i,t->Text(t,Modifier.clickable {tab=i}.padding(vertical=14.dp,horizontal=3.dp),
-                    fontSize=15.sp,fontWeight=if(tab==i) FontWeight.Bold else FontWeight.Normal,
-                    color=if(tab==i)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    textDecoration=if(tab==i)androidx.compose.ui.text.style.TextDecoration.Underline else null)}
+            Row(Modifier.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    Choices(tabs.take(2),tab){tab=it;filters=false}
+                }
+                TextButton({filters=!filters}) {
+                    Icon(Icons.Outlined.Tune,"筛选",Modifier.size(19.dp))
+                    Text(if(tab>=2)tabs[tab] else "筛选",Modifier.padding(start=5.dp))
+                }
             }
-        }
-        if(group!="") {
-            val pending=selected.filter {it.epub && db.status(it) in listOf("下载","继续下载","重试")}
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                Text("${selected.size} 卷",Modifier.weight(1f))
-                if(pending.isNotEmpty())TextButton({db.request(pending.take(10))}){Text("下载前 ${minOf(10,pending.size)} 卷")}
-            }
+            if(filters)Choices(tabs.drop(2),tab-2){tab=it+2;filters=false}
         }
         if(section==2)Text("已用 %.2f MB".format(books.sumOf {db.file(it).length()}/1048576.0),Modifier.padding(bottom=12.dp))
         val grouping=section==1 && tab!=1 && group==""
         val groups=if(grouping||section==0)selected.flatMap {b->b.groups(if(section==0)0 else tab).map {it to b}}.groupBy({it.first},{it.second}) else emptyMap()
         if(section==0) Home(db,books,groups,tick,offline,busy,target,Modifier.weight(1f),::read) {
             tab=0;group=it;section=1;query=""
-        } else
-        key(section,tab,group) {
+        } else if(group.isNotEmpty() || section==2 && selected.isNotEmpty()) {
+            key(section,group) {Volumes(db,selected,tick,section==2,Modifier.weight(1f),::read)}
+        } else key(section,tab,group) {
             LazyVerticalGrid(GridCells.Adaptive(98.dp),Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(13.dp),horizontalArrangement=Arrangement.spacedBy(13.dp)) {
                 items(groups.entries.toList()) { (name,volumes)->
-                    Column(Modifier.clickable {if(section==0) tab=0;section=1;group=name}) {
+                    Column(Modifier.clickable {query="";section=1;group=name}) {
                         Cover(db,volumes.first(),ink)
                         Text(name,Modifier.padding(top=7.dp),fontWeight=FontWeight.Medium,maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=14.sp,lineHeight=19.sp)
                         Text("${volumes.size} 卷",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -337,14 +338,9 @@ fun Exception.explain()=when(this) {
                         Column(Modifier.clickable {if(b.epub)read(b)}) {
                             Cover(db,b,ink)
                             Text(b.title,Modifier.padding(top=6.dp),fontSize=14.sp,lineHeight=19.sp,maxLines=2,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Medium)
-                            if(b.volume!="")Text(b.volume,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            if(b.number!=null && !containsVolume(b.title,b.number))Text(b.volume,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        if(b.epub) {
-                            val active=state in listOf("排队中","下载中","等待重试")
-                            Text(if(active)"$state · 暂停" else if(state=="已下载")"阅读" else state,
-                                Modifier.fillMaxWidth().clickable {when {active->db.pause(b);state=="已下载"->read(b);else->db.request(listOf(b))}}.padding(vertical=10.dp),
-                                color=MaterialTheme.colorScheme.primary,fontWeight=FontWeight.Bold,fontSize=13.sp)
-                        }
+                        if(b.epub)DownloadAction(db,b,state,::read,true)
                     }
                 }
                 if(!busy && (selected.isEmpty() || grouping && groups.isEmpty())) item(span={GridItemSpan(maxLineSpan)}) {Text(if(section==2)"暂无离线书籍" else if(books.isEmpty())"书库为空" else "没有匹配的书籍",Modifier.padding(vertical=24.dp))}

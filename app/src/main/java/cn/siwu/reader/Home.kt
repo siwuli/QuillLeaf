@@ -30,10 +30,11 @@ fun Book.hasHistory(p:Position)=p.time.isNotBlank() || p.cfi.isNotBlank() || p.p
         val epub=books.filter {it.epub}
         if(offline)epub.filter {db.file(it).isFile}.ifEmpty {epub} else epub
     }
+    val opened=remember(tick){db.get("opened")}
     val hero=remember(available,tick) {
         val positions=available.map {it to db.position(it)}
         positions.filter {it.first.hasHistory(it.second)}.maxByOrNull {it.second.time}?.first
-            ?: available.firstOrNull {it.key==db.get("opened")} ?: available.minWithOrNull(volumeOrder)
+            ?: available.firstOrNull {it.key==opened} ?: available.minWithOrNull(volumeOrder)
     }
     val newest=remember(books,hero){books.filter {it.epub && it!=hero}.sortedByDescending {it.added}}
     BoxWithConstraints(modifier.fillMaxWidth()) {
