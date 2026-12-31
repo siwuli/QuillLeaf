@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 import org.json.JSONObject
 
@@ -101,21 +102,6 @@ import androidx.compose.ui.text.style.TextOverflow
     val pending=remember(tick){db.keys("download:").size}
     val offline=remember(tick,books){books.filter{it.epub && db.file(it).isFile}}
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom=18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        SettingsSectionLabel("账号")
-        SettingsCard {
-            InfoRow("当前书库", if(db.standalone)"本地书库" else db.vault.get(db.id)?.str("user").orEmpty().ifBlank{"服务器账号"})
-            SettingDivider()
-            InfoRow("应用版本", "${context.getString(R.string.app_name)} ${BuildConfig.VERSION_NAME}")
-        }
-
-        SettingsSectionLabel("界面")
-        SettingsCard {
-            Column(Modifier.padding(horizontal=14.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(7.dp)) {
-                Text("界面大小",fontSize=15.sp,fontWeight=FontWeight.Medium)
-                Choices(UiSize.entries.map{it.label},uiSize.ordinal){onUiSize(UiSize.entries[it])}
-            }
-        }
-
         SettingsSectionLabel("阅读")
         SettingsCard {
             SettingRow("阅读设置","${themeName(config.getInt("tone"))} · ${config.getInt("size")}号",onClick={onPage("root")})
@@ -132,9 +118,25 @@ import androidx.compose.ui.text.style.TextOverflow
             InfoRow("离线书籍","${offline.size} 本 · ${formatBytes(offline.sumOf{db.file(it).length()})}")
         }
 
+        SettingsSectionLabel("界面")
         SettingsCard {
+            Column(Modifier.padding(horizontal=14.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(7.dp)) {
+                Text("界面大小",fontSize=15.sp,fontWeight=FontWeight.Medium)
+                Choices(UiSize.entries.map{it.label},uiSize.ordinal){onUiSize(UiSize.entries[it])}
+            }
+        }
+
+        SettingsSectionLabel("账号")
+        SettingsCard {
+            InfoRow("当前书库", if(db.standalone)"本地书库" else db.vault.get(db.id)?.str("user").orEmpty().ifBlank{"服务器账号"})
+            SettingDivider()
             SettingRow(if(db.standalone)"切换到服务器" else "退出账号",onClick={if(db.standalone)logout() else confirmExit=true},error=!db.standalone)
         }
+        Text(
+            "${context.getString(R.string.app_name)} ${BuildConfig.VERSION_NAME}",
+            Modifier.fillMaxWidth().padding(top=8.dp, bottom=4.dp),
+            fontSize=12.sp, color=MaterialTheme.colorScheme.onSurfaceVariant, textAlign=TextAlign.Center
+        )
     }
     if(confirmExit) AlertDialog(
         onDismissRequest={confirmExit=false},
