@@ -1,0 +1,17 @@
+.local/
+.gradle/
+.kotlin/
+.idea/
+build/
+local.properties
+*.iml
+*.keystore
+*.jks
+.env*
+*.epub
+*.apk
+*.secret
+*.log
+*.db
+*.pem
+*.key
