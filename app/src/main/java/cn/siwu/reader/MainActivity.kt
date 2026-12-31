@@ -1,0 +1,302 @@
+package cn.siwu.reader
+
+import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.*
+import kotlinx.coroutines.*
+import org.json.JSONObject
+import org.json.JSONArray
+import java.io.File
+import android.os.Bundle
+import android.view.KeyEvent
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.font.FontFamily
+import android.graphics.BitmapFactory
+
+class MainActivity:ComponentActivity() {
+    var turnKey:((Boolean)->Unit)?=null
+    override fun dispatchKeyEvent(event:KeyEvent):Boolean {
+        val turn=turnKey ?: return super.dispatchKeyEvent(event)
+        val forward=when(event.keyCode) {
+            KeyEvent.KEYCODE_VOLUME_DOWN,KeyEvent.KEYCODE_PAGE_DOWN -> true
+            KeyEvent.KEYCODE_VOLUME_UP,KeyEvent.KEYCODE_PAGE_UP -> false
+            else -> return super.dispatchKeyEvent(event)
+        }
+        if(event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0) turn(forward)
+        return true
+    }
+    override fun onCreate(savedInstanceState:Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val prefs=getSharedPreferences("session",MODE_PRIVATE)
+        setContent {
+            var id by remember { mutableStateOf(prefs.getString("active",null)) }
+            var reading by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+            val db=id?.let {Store.of(this,it)}
+            var config by remember(id) { mutableStateOf(settings(db?.obj("config") ?: JSONObject())) }
+            val ink=config.getBoolean("ink")
+            val dark=config.getInt("tone")==2 || (isSystemInDarkTheme() && config.getInt("tone")==0)
+            val colors=when {
+                ink->lightColorScheme(primary=Color.Black,onPrimary=Color.White,background=Color.White,surface=Color.White,onBackground=Color.Black,onSurface=Color.Black,onSurfaceVariant=Color.Black,outline=Color.Black,secondaryContainer=Color.White)
+                dark->darkColorScheme(primary=Color(0xFFC4D8C8),background=Color(0xFF161C19),surface=Color(0xFF1B221F))
+                else->lightColorScheme(primary=Color(0xFF315F50),background=Color(0xFFF9F9F5),surface=Color(0xFFF9F9F5),onSurface=Color(0xFF202A25),onBackground=Color(0xFF202A25),secondaryContainer=Color(0xFFE2EBE4))
+            }
+            fun update(next:JSONObject) {
+                config=next
+                db?.put("config",next)
+            }
+            fun session(newId:String?) {
+                reading=null
+                prefs.edit().putString("active",newId).commit()
+                id=newId
+            }
+            MaterialTheme(colorScheme=colors) {
+                Surface(Modifier.fillMaxSize(),color=colors.background) {
+                    key(id) {
+                        if(db==null) Login(::session)
+                        else if(reading!=null) {
+                            val book=remember(reading){Book(JSONObject(reading!!))}
+                            val initial=remember(book){db.position(book)}
+                            Reader(db,book,initial,config,::update){reading=null}
+                        } else Library(db,config,::update,{reading=it.raw.toString()}) {
+                            synchronized(Api::class.java){ db.vault.put(db.id,null) }
+                            session(null)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+fun Exception.explain()=when(this) {
+    is Failure -> message.orEmpty()
+    is IllegalArgumentException -> "请检查地址和输入内容"
+    is java.io.IOException -> "无法连接服务器，仍可离线阅读"
+    else -> "服务器响应异常，请检查版本与地址"
+}
+@Composable fun Login(done:(String)->Unit) {
+    var host by remember {mutableStateOf("")}
+    var name by remember {mutableStateOf("")}
+    var pass by remember {mutableStateOf("")}
+    var busy by remember {mutableStateOf(false)}
+    var error by remember {mutableStateOf("")}
+    val scope=rememberCoroutineScope()
+    val ctx=LocalContext.current
+    Box(Modifier.safeDrawingPadding().fillMaxSize().imePadding().verticalScroll(rememberScrollState()),contentAlignment=Alignment.Center) {
+        Column(Modifier.widthIn(max=460.dp).fillMaxWidth().padding(30.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+            Text("S I W U    /    R E A D E R",color=MaterialTheme.colorScheme.primary,fontWeight=FontWeight.Bold,fontSize=12.sp)
+            Text("连接书库",fontSize=32.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.padding(bottom=16.dp))
+            OutlinedTextField(host,{host=it},Modifier.fillMaxWidth(),label={Text("Grimmory 地址")},placeholder={Text("https://")},singleLine=true)
+            OutlinedTextField(name,{name=it},Modifier.fillMaxWidth(),label={Text("用户名")},singleLine=true)
+            OutlinedTextField(pass,{pass=it},Modifier.fillMaxWidth(),label={Text("密码")},visualTransformation=PasswordVisualTransformation(),singleLine=true)
+            if(error!="") Text(error,color=MaterialTheme.colorScheme.error)
+            Button({
+                busy=true
+                scope.launch {
+                    try {
+                        val id=withContext(Dispatchers.IO){Api.login(Vault(ctx),host,name,pass)}
+                        pass=""
+                        done(id)
+                    } catch(e:Exception){error=e.explain()} finally {busy=false}
+                }
+            },Modifier.fillMaxWidth().height(52.dp),enabled=!busy&&host.isNotBlank()&&name.isNotBlank()&&pass.isNotEmpty()) {
+                Text(if(busy)"连接中…" else "登录",fontSize=16.sp)
+            }
+        }
+    }
+}
+@Composable fun Cover(db:Store,b:Book,ink:Boolean) {
+    val bitmap by produceState<android.graphics.Bitmap?>(null,db,b.cover) {
+        value=withContext(Dispatchers.IO) {
+            val file=File(db.dir,b.cover)
+            runCatching {
+                if(!file.exists()) db.api.call("/media/book/${b.id}/thumbnail") { c ->
+                    val data=c.inputStream.use {input->
+                        val out=java.io.ByteArrayOutputStream()
+                        val buf=ByteArray(8192)
+                        while(true) {
+                            val n=input.read(buf)
+                            if(n<0)break
+                            out.write(buf,0,n)
+                            require(out.size()<8388608)
+                        }
+                        out.toByteArray()
+                    }
+                    val bounds=BitmapFactory.Options().apply {inJustDecodeBounds=true}
+                    BitmapFactory.decodeByteArray(data,0,data.size,bounds)
+                    require(bounds.outWidth in 1..4000 && bounds.outHeight in 1..4000)
+                    file.writeBytes(data)
+                }
+                BitmapFactory.decodeFile(file.path)
+            }.getOrNull()
+        }
+    }
+    Box(Modifier.fillMaxWidth().aspectRatio(.705f).clip(RoundedCornerShape(5.dp))
+        .background(MaterialTheme.colorScheme.secondaryContainer).then(if(ink)Modifier.border(1.dp,Color.Black) else Modifier),contentAlignment=Alignment.Center) {
+        val img=bitmap
+        if(img!=null) Image(img.asImageBitmap(),b.title,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,
+            colorFilter=if(ink)ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) }) else null)
+        else Text(b.title.take(14),Modifier.padding(12.dp),fontFamily=FontFamily.Serif,maxLines=4)
+    }
+}
+@Composable fun Library(db:Store,config:JSONObject,update:(JSONObject)->Unit,open:(Book)->Unit,logout:()->Unit) {
+    val ink=config.getBoolean("ink")
+    val scope=rememberCoroutineScope()
+    val tick by db.changes.collectAsState()
+    var books by remember { mutableStateOf(db.catalog()) }
+    var section by remember {mutableIntStateOf(0)}
+    var tab by remember {mutableIntStateOf(0)}
+    var group by remember {mutableStateOf("")}
+    var query by remember {mutableStateOf("")}
+    var msg by remember {mutableStateOf("")}
+    var busy by remember {mutableStateOf(false)}
+    var conflict by remember {mutableStateOf<Book?>(null)}
+    var prefs by remember {mutableStateOf(false)}
+    fun refresh() {
+        if(busy)return
+        busy=true
+        msg=""
+        scope.launch {
+            try {books=withContext(Dispatchers.IO){db.refresh()}}
+            catch(e:Exception){msg=e.explain()} finally {busy=false}
+        }
+    }
+    LaunchedEffect(db) { refresh();db.schedule();if(db.keys("queue:").isNotEmpty())db.schedule(true) }
+    fun read(b:Book) {
+        if(!db.file(b).isFile) {msg="下载后即可阅读";return}
+        if(busy && msg=="正在核对进度…") return
+        msg="正在核对进度…"
+        scope.launch {
+            withContext(Dispatchers.IO) { runCatching { db.sync(b) } }
+            msg=""
+            if(db.obj("pos:"+b.key).has("conflict")) conflict=b else open(b)
+        }
+    }
+    conflict?.let {b->
+        val remote=db.obj("pos:"+b.key).getJSONObject("conflict")
+        AlertDialog(onDismissRequest={conflict=null},title={Text("两端进度不同")},text={Text("本机 %.1f%%   ·   服务器 %.1f%%".format(db.position(b).percent,remote.optDouble("percentage")))},
+            confirmButton={TextButton({db.resolve(b,false);conflict=null;open(b)}){Text("从服务器续读")}},
+            dismissButton={TextButton({db.resolve(b,true);conflict=null;open(b)}){Text("保留本机")}})
+    }
+    BackHandler(enabled=prefs||group!=""||section!=0) {
+        when {prefs->prefs=false;group!=""->group="";else->section=0}
+    }
+    val sections=listOf("今日","书库","离线")
+    val tabs=listOf("系列","单卷","作者","书架","分类","标签")
+    val selected=remember(books,query,tab,group,section,tick) {
+        books.filter { it.matches(query.trim()) && (section!=2 || db.status(it)!="下载") &&
+            (group.isEmpty() || group in it.groups(tab)) }.sortedWith(volumeOrder)
+    }
+    Column(Modifier.safeDrawingPadding().fillMaxSize().padding(horizontal=18.dp)) {
+        Row(Modifier.fillMaxWidth().padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
+            if(group!="" || prefs) TextButton({if(prefs)prefs=false else group=""}){Text("返回")}
+            Text(if(prefs)"设置" else group.ifEmpty { sections[section] },Modifier.weight(1f),fontSize=25.sp,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
+            if(!prefs) {
+                TextButton({refresh()},enabled=!busy){Text(if(busy)"更新中" else "刷新")}
+                TextButton({prefs=true}){Text("设置")}
+            }
+        }
+        if(prefs) {
+            Text(db.vault.get(db.id)?.str("user").orEmpty())
+            TextButton({update(JSONObject(config.toString()).put("ink",!ink))}) {Text(if(ink)"退出水墨屏" else "启用水墨屏")}
+            TextButton(logout){Text("退出账号")}
+            return@Column
+        }
+        if(msg!="") Text(msg,Modifier.padding(vertical=5.dp),color=MaterialTheme.colorScheme.primary)
+        if(section==1 && group=="") {
+            OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),placeholder={Text("搜索书名、作者、分类")},singleLine=true,shape=RoundedCornerShape(16.dp))
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                tabs.forEachIndexed {i,t->Text(t,Modifier.clickable {tab=i}.padding(vertical=14.dp,horizontal=3.dp),
+                    fontSize=15.sp,fontWeight=if(tab==i) FontWeight.Bold else FontWeight.Normal,
+                    color=if(tab==i)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    textDecoration=if(tab==i)androidx.compose.ui.text.style.TextDecoration.Underline else null)}
+            }
+        }
+        if(group!="") {
+            val pending=selected.filter {it.epub && db.status(it) in listOf("下载","继续下载","重试")}
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Text("${selected.size} 卷",Modifier.weight(1f))
+                if(pending.isNotEmpty())TextButton({db.request(pending.take(10))}){Text("下载前 ${minOf(10,pending.size)} 卷")}
+            }
+        }
+        if(section==2)Text("已用 %.2f MB".format(books.sumOf {db.file(it).length()}/1048576.0),Modifier.padding(bottom=12.dp))
+        val grouping=section==1 && tab!=1 && group==""
+        val groups=if(grouping||section==0)selected.flatMap {b->b.groups(if(section==0)0 else tab).map {it to b}}.groupBy({it.first},{it.second}) else emptyMap()
+        val recent=if(section==0) books.sortedByDescending {db.position(it).time}.firstOrNull {db.position(it).time.isNotBlank()} else null
+        key(section,tab,group) {
+            LazyVerticalGrid(GridCells.Adaptive(98.dp),Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(13.dp),horizontalArrangement=Arrangement.spacedBy(13.dp)) {
+                if(section==0 && recent!=null) item(span={GridItemSpan(maxLineSpan)}) {
+                    Column {
+                        Text("继续阅读",fontSize=17.sp,fontWeight=FontWeight.Bold)
+                        Row(Modifier.fillMaxWidth().clickable {if(db.file(recent).exists())read(recent) else db.request(listOf(recent))}.padding(vertical=12.dp),verticalAlignment=Alignment.CenterVertically) {
+                            Box(Modifier.width(79.dp)){Cover(db,recent,ink)}
+                            Column(Modifier.padding(start=18.dp),verticalArrangement=Arrangement.spacedBy(7.dp)) {
+                                Text(recent.title,maxLines=2,fontWeight=FontWeight.SemiBold)
+                                Text(recent.authors.joinToString(),fontSize=13.sp)
+                                Text("%.1f%%   ·   ".format(db.position(recent).percent)+if(db.file(recent).exists())"续读" else "下载",color=MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+                }
+                if(section==0 && groups.isNotEmpty()) item(span={GridItemSpan(maxLineSpan)}) {
+                    Text("系列",fontSize=17.sp,fontWeight=FontWeight.Bold)
+                }
+                items(groups.entries.toList()) { (name,volumes)->
+                    Column(Modifier.clickable {if(section==0) tab=0;section=1;group=name}) {
+                        Cover(db,volumes.first(),ink)
+                        Text(name,Modifier.padding(top=7.dp),fontWeight=FontWeight.Medium,maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=14.sp,lineHeight=19.sp)
+                        Text("${volumes.size} 卷",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                if(section==0 && books.isNotEmpty()) item(span={GridItemSpan(maxLineSpan)}) {
+                    Text("最近入库",fontSize=17.sp,fontWeight=FontWeight.Bold)
+                }
+                if(!grouping) items(if(section==0)books.sortedByDescending {it.added}.take(9) else selected,key={it.key}) {b->
+                    val state=db.status(b)
+                    Column {
+                        Column(Modifier.clickable {if(b.epub)read(b)}) {
+                            Cover(db,b,ink)
+                            Text(b.title,Modifier.padding(top=6.dp),fontSize=14.sp,lineHeight=19.sp,maxLines=2,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Medium)
+                            if(b.volume!="")Text(b.volume,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if(b.epub) {
+                            val active=state in listOf("排队中","下载中","等待重试")
+                            Text(if(active)"$state · 暂停" else if(state=="已下载")"阅读" else state,
+                                Modifier.fillMaxWidth().clickable {when {active->db.pause(b);state=="已下载"->read(b);else->db.request(listOf(b))}}.padding(vertical=10.dp),
+                                color=MaterialTheme.colorScheme.primary,fontWeight=FontWeight.Bold,fontSize=13.sp)
+                        }
+                    }
+                }
+                if(!busy && (selected.isEmpty() || grouping && groups.isEmpty())) item(span={GridItemSpan(maxLineSpan)}) {Text(if(section==2)"暂无离线书籍" else "没有匹配的书籍",Modifier.padding(vertical=24.dp))}
+            }
+        }
+        HorizontalDivider()
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceAround) {
+            sections.forEachIndexed {i,title->
+                Text(title,Modifier.clickable {section=i;group="";query=""}.padding(horizontal=20.dp,vertical=16.dp),color=if(i==section)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight=if(i==section)FontWeight.Bold else FontWeight.Normal)
+            }
+        }
+    }
+}
