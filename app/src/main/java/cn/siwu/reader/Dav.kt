@@ -23,20 +23,22 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import android.util.Base64
-import java.util.UUID
 import java.io.IOException
 
-fun Store.packet(includeBooks:Boolean):JSONObject {
-    val device=get("device").ifBlank { UUID.randomUUID().toString().also { put("device",it) } }
+fun Store.packet(includeBooks:Boolean,details:Boolean=false):JSONObject {
+    val device=deviceId()
     return JSONObject().put("version",1).put("device",device).put("account",id)
         .put("settings",settings(obj("config"))).apply {
             if(includeBooks) {
                 val saved=JSONObject()
                 for(b in catalog()) {
-                    val marks=list("marks:"+b.key)
+                    val history=annotations(b.key)
                     val p=position(b)
-                    if(marks.length()>0 || p.cfi.isNotBlank())
-                        saved.put(b.key,JSONObject().put("marks",marks).put("location",p.json()))
+                    if(history.isNotEmpty() || p.cfi.isNotBlank()) {
+                        val item=JSONObject().put("location",p.json())
+                        AnnotationHistory.write(item,history,details)
+                        saved.put(b.key,item)
+                    }
                 }
                 put("books",saved)
             }
@@ -44,31 +46,38 @@ fun Store.packet(includeBooks:Boolean):JSONObject {
 }
 fun Store.restore(packet:JSONObject) {
     require(packet.getInt("version")==1)
+    val config=packet.getJSONObject("settings")
     val books=packet.optJSONObject("books")
     if(books!=null) {
         require(packet.str("account")==id)
-        for(b in catalog()) {
-            val entry=books.optJSONObject(b.key) ?: continue
-            val saved=entry.optJSONArray("marks")?.objects().orEmpty().filter {it.str("href").startsWith("epubcfi(")}
-            val target="marks:"+b.key
-            put(target,JSONArray((list(target).objects()+saved).distinctBy {it.str("href")}))
-            val loc=Position.parse(entry.optJSONObject("location"))
-            if(loc.cfi.startsWith("epubcfi(")) {
-                // Imports are bookmarks. They cannot silently overwrite native progress.
-                val all=list(target)
-                if(all.objects().none {it.str("href")==loc.cfi})
-                    put(target,all.put(JSONObject().put("href",loc.cfi).put("name","备份位置 · %.1f%%".format(loc.percent))))
+        val db=writableDatabase
+        db.beginTransaction()
+        try {
+            for(b in catalog()) {
+                val entry=books.optJSONObject(b.key) ?: continue
+                val saved=AnnotationHistory.read(b.key,entry)
+                val loc=Position.parse(entry.optJSONObject("location"))
+                annotations(b.key) { prior ->
+                    val all=AnnotationHistory.combine(b.key,prior,saved)
+                    // Import positions as bookmarks only. Never undo a tombstone.
+                    if(loc.cfi.startsWith("epubcfi(") && all.none { it.str("href")==loc.cfi })
+                        AnnotationHistory.merge(b.key,all+JSONObject().put("href",loc.cfi)
+                            .put("name","备份位置 · %.1f%%".format(loc.percent)))
+                    else all
+                }
             }
-        }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
     }
-    configure(packet.getJSONObject("settings"))
+    configure(config)
 }
 fun Store.davSync() = synchronized(syncLock) {
     val auth=vault.get("dav$id") ?: return@synchronized
     val url=auth.getString("url")+"/siwu-$id.json"
     val basic="Basic "+Base64.encodeToString((auth.getString("user")+":"+auth.getString("pass")).toByteArray(),Base64.NO_WRAP)
     val include=auth.optBoolean("books")
-    val snapshot=packet(include)
+    val dirty=if(include) keys("annotationDirty:").associateWith { get("annotationDirty:$it") } else emptyMap()
+    val snapshot=packet(include,include && auth.optBoolean("annotationDetails"))
     val old=obj("davBase")
     val getRemote=connect(url,"GET",basic)
     val etag:String
@@ -88,7 +97,7 @@ fun Store.davSync() = synchronized(syncLock) {
     val localChanged=localConfig!=old.str("settings")
     val remoteChanged=etag!=old.str("etag")
     if(remoteChanged && localChanged && remote!=null && remoteConfig!=localConfig) {
-        put("davConflict",JSONObject().put("etag",etag).put("data",remote))
+        put("davConflict",JSONObject().put("etag",etag).put("data",JSONObject().put("settings",remote.getJSONObject("settings"))))
         put("davStatus","本机与云端配置都有改动")
         return@synchronized
     }
@@ -104,31 +113,37 @@ fun Store.davSync() = synchronized(syncLock) {
         for(key in local.keys()) {
             val item=local.getJSONObject(key)
             val other=merged.optJSONObject(key)
-            val a=other?.optJSONArray("marks")?.objects().orEmpty()
-            val b=item.getJSONArray("marks").objects()
-            val all=(a+b).distinctBy {it.str("href")}
-            item.put("marks",JSONArray(all))
-            if(other!=null && other.optJSONObject("location")?.str("cfi")!=item.getJSONObject("location").str("cfi")) {
-                val loc=other.optJSONObject("location")
-                if(loc!=null && loc.str("cfi").startsWith("epubcfi(") && all.none {it.str("href")==loc.str("cfi")})
-                    item.getJSONArray("marks").put(JSONObject().put("href",loc.str("cfi")).put("name","另一端的位置"))
-            }
+            val localRows=AnnotationHistory.read(key,item) // already filtered by consent
+            val cloudRows=AnnotationHistory.read(key,other)
+            var all=AnnotationHistory.combine(key,cloudRows,localRows)
+            val loc=other?.optJSONObject("location")
+            if(loc!=null && loc.str("cfi")!=item.getJSONObject("location").str("cfi") &&
+                loc.str("cfi").startsWith("epubcfi(") && all.none { it.str("href")==loc.str("cfi") })
+                all=AnnotationHistory.merge(key,all+JSONObject().put("href",loc.str("cfi")).put("name","另一端的位置"))
+            // Preserve already remote notes even when this device only sends summaries.
+            AnnotationHistory.write(item,all,true)
             merged.put(key,item)
         }
         snapshot.put("books",merged)
     }
-    if(include) put("davBackup",snapshot)
     val nextConfig=snapshot.getJSONObject("settings").toString()
     val newTag=if(remote==null || remoteConfig!=nextConfig ||
         (include && snapshot.optJSONObject("books")?.toString().orEmpty()!=remote.optJSONObject("books")?.toString().orEmpty()) ||
         (include && snapshot.optJSONObject("books")?.toString().orEmpty().digest()!=old.str("backup"))) {
         val condition=if(remote==null) mapOf("If-None-Match" to "*") else mapOf("If-Match" to etag)
+        if (vault.get("dav$id")?.toString()!=auth.toString()) return@synchronized
         val write=connect(url,"PUT",basic,snapshot,condition)
         try {
             if(write.responseCode !in 200..299) throw Failure(write.responseCode)
             write.getHeaderField("ETag").orEmpty()
         } finally {write.disconnect()}
     } else etag
+    if(vault.get("dav$id")?.toString()!=auth.toString()) return@synchronized
+    if(include) {
+        put("davBackup",snapshot)
+        for ((key,token) in dirty) if (snapshot.optJSONObject("books")?.has(key)==true)
+            writableDatabase.delete("state","k=? AND v=?",arrayOf("annotationDirty:$key",token))
+    }
     put("davBase",JSONObject().put("settings",nextConfig).put("etag",newTag).put("backup",snapshot.optJSONObject("books")?.toString().orEmpty().digest()))
     put("davConflict",null)
     put("davStatus","已同步")
@@ -144,7 +159,7 @@ fun Store.davSync() = synchronized(syncLock) {
     val resolver=LocalContext.current.contentResolver
     val export=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri->
         if(uri!=null) message=runCatching {
-            requireNotNull(resolver.openOutputStream(uri)).use {it.write(db.packet(true).toString().toByteArray())}
+            requireNotNull(resolver.openOutputStream(uri)).use {it.write(db.packet(true,true).toString().toByteArray())}
             "已导出"
         }.getOrDefault("导出失败")
     }
@@ -165,7 +180,7 @@ fun Store.davSync() = synchronized(syncLock) {
                     OutlinedTextField(pass,{pass=it},Modifier.fillMaxWidth(),singleLine=true,label={Text("应用密码")},visualTransformation=PasswordVisualTransformation())
                     Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable {books=!books},verticalAlignment=Alignment.CenterVertically) {
                         Checkbox(books,{books=it})
-                        Text("另备份书签、高亮选文与位置",fontSize=14.sp)
+                        Text("另备份书签、划线摘要与位置",fontSize=14.sp)
                     }
                     CompactAction("启用配置同步",onClick={
                         runCatching {
@@ -181,11 +196,21 @@ fun Store.davSync() = synchronized(syncLock) {
                         container=MaterialTheme.colorScheme.primary,contentColor=MaterialTheme.colorScheme.onPrimary)
                 }
             }
-            Text("只同步阅读配置与可移植的字体标识，不上传字体文件或书库内容。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if(books) "划线摘要最多 100 字，完整选文和笔记需另行开启。" else "仅同步阅读配置和字体标识。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             SettingsSectionLabel("WebDAV")
             SettingsCard {
                 InfoRow("同步状态",db.get("davStatus").ifBlank{"等待同步"})
+                val auth=remember(version) { db.vault.get("dav"+db.id) }
+                if(auth?.optBoolean("books")==true) {
+                    SettingDivider()
+                    SwitchRow("备份完整选文与笔记",auth.optBoolean("annotationDetails")) { enabled ->
+                        db.vault.put("dav"+db.id,JSONObject(auth.toString()).put("annotationDetails",enabled))
+                        db.put("davStatus","等待同步")
+                        db.schedule()
+                    }
+                    InfoRow("恢复方式","手动导入，关闭不清除云端旧备份")
+                }
                 val conflict=db.obj("davConflict")
                 if(conflict.has("data")) {
                     SettingDivider()
@@ -204,16 +229,16 @@ fun Store.davSync() = synchronized(syncLock) {
                         listOf("davOn","davBase","davConflict","davBackup").forEach{db.put(it,null)}
                     }){Text("断开")}
                 }
-                if(db.get("davBackup").isNotEmpty()) {
+                if(auth?.optBoolean("books")==true && db.get("davBackup").isNotEmpty()) {
                     SettingDivider()
-                    SettingRow("导入云端书签与位置",onClick={db.restore(db.obj("davBackup"));message="已合并书签与位置"})
+                    SettingRow("导入云端书签、批注与位置",onClick={message=runCatching {db.restore(db.obj("davBackup"));"已合并标记与位置"}.getOrDefault("备份格式或账号不匹配")})
                 }
             }
         }
         SettingsSectionLabel("本地备份")
         SettingsCard {
             Column(Modifier.padding(12.dp)) {
-                Text("导出或导入含书签、选文与位置的 JSON 备份。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("本地 JSON 含书签、完整选文、笔记和位置。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(Modifier.padding(top=6.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     CompactAction("导出",onClick={export.launch("siwu-reader.json")})
                     CompactAction("导入",onClick={import.launch(arrayOf("application/json"))})

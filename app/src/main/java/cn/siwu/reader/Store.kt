@@ -56,7 +56,29 @@ class Store private constructor(val ctx:Context,val id:String):SQLiteOpenHelper(
     private var pendingSync:Runnable?=null
     override fun onCreate(db:SQLiteDatabase) = db.execSQL("CREATE TABLE state(k TEXT PRIMARY KEY,v TEXT NOT NULL)")
     override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int)=Unit
-    fun get(k:String):String=readableDatabase.rawQuery("SELECT v FROM state WHERE k=?",arrayOf(k)).use {
+    fun get(k:String):String {
+        if (k=="davBackup" || k.startsWith("marks:")) {
+            // Large backups can exceed the Android CursorWindow. Read UTF-8
+            // in byte slices within one snapshot, then decode once.
+            val db=readableDatabase
+            db.beginTransactionNonExclusive()
+            try {
+                val bytes=java.io.ByteArrayOutputStream()
+                while(true) {
+                    val part=db.rawQuery("SELECT substr(CAST(v AS BLOB),?,262144) FROM state WHERE k=?",
+                        arrayOf((bytes.size()+1).toString(),k)).use { c ->
+                        if (c.moveToFirst()) c.getBlob(0) else null
+                    } ?: break
+                    bytes.write(part)
+                    if(part.size<262144) break
+                }
+                db.setTransactionSuccessful()
+                return bytes.toString("UTF-8")
+            } finally { db.endTransaction() }
+        }
+        return readValue(k)
+    }
+    private fun readValue(k:String):String=readableDatabase.rawQuery("SELECT v FROM state WHERE k=?",arrayOf(k)).use {
         if(it.moveToFirst()) it.getString(0) else ""
     }
     fun obj(k:String)=JSONObject(get(k).ifBlank { "{}" })

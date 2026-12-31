@@ -192,7 +192,7 @@ fun Reader(
     var place by remember { mutableStateOf(initial.json()) }
     var toc by remember { mutableStateOf(JSONArray()) }
     var results by remember { mutableStateOf(JSONArray()) }
-    var marks by remember { mutableStateOf(JSONArray(db.list("marks:" + b.key).objects().map { identified(b.key,it) })) }
+    var marks by remember { mutableStateOf(db.activeAnnotations(b.key)) }
     val interaction = remember { ReaderInteraction() }
     var undo by remember { mutableStateOf<JSONObject?>(null) }
     fun toast(message: String) = android.widget.Toast.makeText(context,message,android.widget.Toast.LENGTH_SHORT).show()
@@ -268,20 +268,26 @@ fun Reader(
             else -> panel = "main"
         }
     }
-    fun changeMarks(items: List<JSONObject>) {
-        val next = JSONArray(items.map { identified(b.key,it) })
-        db.put("marks:" + b.key, next)
-        marks = next
-        if (db.get("davOn") == "1") db.schedule()
-        command("marks", marks)
+    fun drawingData(rows:JSONArray) = JSONArray(rows.objects().filter { it.optBoolean("highlight") }.map {
+        JSONObject().put("highlight",true).put("id",it.str("id")).put("href",it.str("href"))
+            .put("style",it.str("style")).put("color",it.optInt("color",0))
+    })
+    fun changeMark(mark:JSONObject,remove:Boolean):Boolean {
+        val updated = runCatching { db.updateMark(b.key,mark,remove) }.getOrElse {
+            toast("保存失败，请检查存储空间")
+            return false
+        }
+        marks = updated
+        command("marks", drawingData(marks))
+        return true
     }
     fun saveMark(mark:JSONObject) {
-        changeMarks(marks.objects().filterNot { it.str("id")==mark.str("id") } + mark)
+        if (!changeMark(mark,false)) return
         undo = null
         clearInteraction()
     }
     fun removeMark(mark:JSONObject) {
-        changeMarks(marks.objects().filterNot { it.str("id")==mark.str("id") })
+        if (!changeMark(mark,true)) return
         undo = mark
         removal = null
         clearInteraction()
@@ -290,8 +296,8 @@ fun Reader(
         val cfi = place.str("cfi")
         if (cfi.isBlank()) return
         val existing = marks.objects().find { it.str("href") == cfi && !it.optBoolean("highlight") }
-        if (existing == null) changeMarks(
-            marks.objects() + JSONObject()
+        if (existing == null) saveMark(
+            JSONObject()
                 .put("name", place.str("name") + " · " + ("%.1f%%".format(place.optDouble("percentage"))))
                 .put("href", cfi)
         ) else removal = existing
@@ -315,7 +321,7 @@ fun Reader(
                         val anchor = db.obj("anchor:" + b.key)
                         if (initial.cfi == anchor.str("cfi")) put("signature", anchor.str("signature")).put("page", anchor.str("page"))
                     }
-                ).put("bookmarks", marks)
+                ).put("bookmarks", drawingData(marks))
             )
             "ready" -> {
                 loading = false
@@ -760,7 +766,7 @@ fun Reader(
                                     tint = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
-                                    item.str("name"), Modifier.weight(1f).heightIn(min = touch).clickable(role = Role.Button) {
+                                    listOf(item.str("name"),item.str("note")).filter(String::isNotBlank).joinToString("\n"), Modifier.weight(1f).heightIn(min = touch).clickable(role = Role.Button) {
                                         command("jump", item.str("href"))
                                         closePanels()
                                     }.padding(horizontal = 10.dp, vertical = 8.dp),
