@@ -62,6 +62,7 @@ internal fun identified(book: String, raw: JSONObject): JSONObject =
 // floating menu on this reader WebView, never the native note editor.
 internal class ReadingWebView(context: Context): WebView(context) {
     private var selectionMode: ActionMode? = null
+    var messenger: Messenger? = null
     fun finishSelection() {
         val mode = selectionMode
         selectionMode = null

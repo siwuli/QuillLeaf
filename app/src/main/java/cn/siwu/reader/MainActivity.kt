@@ -313,31 +313,47 @@ fun Exception.explain()=when(this) {
         activity?.lifecycle?.addObserver(observer)
         onDispose {activity?.lifecycle?.removeObserver(observer)}
     }
-    fun refresh() {
+    suspend fun refreshNow():Boolean {
         if(db.standalone) {
-            scope.launch {
+            return try {
                 books=withContext(Dispatchers.IO){db.catalog()}
+                // The cached/local shelf is usable now; scheduling is follow-up work.
+                initialLoad=true
                 withContext(Dispatchers.IO){db.schedule()}
-            }
-            return
+                true
+            } catch(e:CancellationException) { throw e }
+            catch(e:Exception) { msg=e.explain(); false }
         }
-        if(busy)return
+        if(busy)return false
         busy=true
         msg=""
-        scope.launch {
-            try {books=withContext(Dispatchers.IO){db.refresh()};offline=false}
-            catch(e:Exception){offline=true;msg=e.explain()} finally {busy=false}
-        }
+        return try {
+            books=withContext(Dispatchers.IO){db.refresh()}
+            offline=false
+            // Mark startup complete only after an actual successful load. A quick
+            // open that cancels the delayed attempt leaves this false for retry.
+            initialLoad=true
+            true
+        } catch(e:CancellationException) { throw e }
+        catch(e:Exception) {
+            offline=true
+            msg=e.explain()
+            false
+        } finally { busy=false }
+    }
+    fun refresh() {
+        scope.launch { refreshNow() }
     }
     LaunchedEffect(db) {
         if(!initialLoad) {
-            initialLoad=true
             val cached=books.isNotEmpty()
             withFrameNanos { }
             // Keep the cached shelf responsive and let the first frame settle
             // before optional network refresh or WorkManager initialization.
             if(cached) delay(350)
-            refresh()
+            // A cancellation during the delay/load (quick open) is rethrown by
+            // refreshNow(), leaving initialLoad untouched so the next visit retries.
+            refreshNow()
         }
         withContext(Dispatchers.IO) {
             db.schedule()

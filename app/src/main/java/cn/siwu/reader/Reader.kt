@@ -8,7 +8,10 @@ import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.text.format.DateFormat
+import android.util.Log
 import android.view.KeyEvent
 import android.view.WindowManager
 import android.webkit.*
@@ -106,20 +109,51 @@ fun cornerClearancePx(radiusPx: Float, insetPx: Float): Float {
     return (radiusPx - sqrt(inside)).coerceAtLeast(0f)
 }
 
-class Messenger(private val view: WebView, private val receive: (String, JSONObject) -> Unit) {
+class Messenger(
+    private val receive: (String, JSONObject) -> Unit,
+    private val persistPlace: ((JSONObject) -> Boolean)? = null,
+) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile private var active = true
+
+    fun deactivate() {
+        active = false
+        mainHandler.removeCallbacksAndMessages(null)
+    }
+
     @JavascriptInterface fun post(raw: String) {
         if (raw.length > 2_000_000) return
-        view.post {
-            runCatching {
-                val message = JSONObject(raw)
-                receive(message.getString("type"), message)
+        val message = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        val type = runCatching { message.getString("type") }.getOrNull() ?: return
+        // Accepted page turns enter the durable queue on this bridge thread,
+        // before the UI post. A reader exit can therefore flush the latest
+        // accepted position without racing a queued main-thread callback.
+        if (type == "place") {
+            val value = message.optJSONObject("value")
+            if (value?.optBoolean("save") == true) {
+                val accepted = runCatching {
+                    persistPlace?.invoke(value) ?: true
+                }.getOrElse { error ->
+                    Log.w("QuillLeaf", "Unable to queue reading progress", error)
+                    false
+                }
+                if (!accepted) Log.w("QuillLeaf", "Reading progress was not accepted (retired or superseded session)")
             }
+        }
+        mainHandler.post {
+            if (!active) return@post
+            runCatching { receive(type, message) }
         }
     }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
-fun engine(ctx: Context, file: File, receive: (String, JSONObject) -> Unit): WebView = ReadingWebView(ctx).apply {
+fun engine(
+    ctx: Context,
+    file: File,
+    receive: (String, JSONObject) -> Unit,
+    persistPlace: ((JSONObject) -> Boolean)? = null,
+): WebView = ReadingWebView(ctx).apply {
     layoutParams = android.view.ViewGroup.LayoutParams(-1, -1)
     settings.javaScriptEnabled = true
     settings.allowFileAccess = false
@@ -168,7 +202,9 @@ fun engine(ctx: Context, file: File, receive: (String, JSONObject) -> Unit): Web
             return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(byteArrayOf()))
         }
     }
-    addJavascriptInterface(Messenger(this, receive), "Siwu")
+    val bridge = Messenger(receive, persistPlace)
+    messenger = bridge
+    addJavascriptInterface(bridge, "Siwu")
     loadUrl("https://reader.invalid/index.html")
 }
 
@@ -203,11 +239,8 @@ fun Reader(
     fun toast(message: String) = android.widget.Toast.makeText(context,message,android.widget.Toast.LENGTH_SHORT).show()
     val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
     val progress = remember(db,b.key) {
-        ProgressQueue("progress-${b.key}", onError = {
+        db.beginProgress(b) {
             mainHandler.post { toast("进度保存失败，请检查存储空间") }
-        }) { raw ->
-            val saved = JSONObject(raw)
-            db.save(b, Position.parse(saved), saved)
         }
     }
     var loading by remember { mutableStateOf(true) }
@@ -343,9 +376,6 @@ fun Reader(
             }
             "place" -> {
                 place = msg.getJSONObject("value")
-                if (place.optBoolean("save")) {
-                    progress.submit(place.toString())
-                }
             }
             "turned" -> msg.optJSONObject("value")?.let {
                 if (it.optBoolean("changed")) screen.completedTurn(view, it.optBoolean("chapterChanged"), it.optBoolean("picture"))
@@ -380,7 +410,10 @@ fun Reader(
 
     DisposableEffect(lifecycleOwner, progress) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) progress.flush()
+            if (event == Lifecycle.Event.ON_STOP && !progress.flush(2000L)) {
+                Log.w("QuillLeaf", "Reading progress flush timed out while stopping ${b.key}")
+                mainHandler.post { toast("进度保存失败，请检查存储空间") }
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -388,7 +421,13 @@ fun Reader(
 
     DisposableEffect(Unit) {
         onDispose {
-            progress.close()
+            // A reader visit only retires its own session. The Store-owned,
+            // per-book queue remains available to the next visit.
+            (view as? ReadingWebView)?.messenger?.deactivate()
+            if (!progress.closeAndFlush(2000L)) {
+                Log.w("QuillLeaf", "Reading progress flush failed while closing ${b.key}")
+                mainHandler.post { toast("进度保存失败，请检查存储空间") }
+            }
             activity.readerKeySession = null
             controller.show(WindowInsetsCompat.Type.systemBars())
             window.attributes = window.attributes.apply { screenBrightness = -1f }
@@ -515,7 +554,10 @@ fun Reader(
                 top = with(density) { layout.before.toDp() }, bottom = with(density) { layout.after.toDp() }
             )) {
                 AndroidView(
-                    factory = { ctx -> engine(ctx, db.file(b), ::handle).also { view = it } },
+                    factory = { ctx ->
+                        engine(ctx, db.file(b), ::handle, { value -> progress.submit(value.toString()) })
+                            .also { view = it }
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
                 if (loading) Text("正在排版…", Modifier.align(Alignment.Center))

@@ -53,6 +53,7 @@ class Store private constructor(val ctx:Context,val id:String):SQLiteOpenHelper(
     val changes=MutableStateFlow(0)
     val configChanges=MutableStateFlow(0)
     val syncLock=Any()
+    private val progressQueues=ConcurrentHashMap<String,ProgressQueue>()
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private var pendingSync:Runnable?=null
     override fun onCreate(db:SQLiteDatabase) = db.execSQL("CREATE TABLE state(k TEXT PRIMARY KEY,v TEXT NOT NULL)")
@@ -167,6 +168,19 @@ class Store private constructor(val ctx:Context,val id:String):SQLiteOpenHelper(
             }
         }
         return books.associate { it.key to positionOf(it,rows["pos:"+it.key]) }
+    }
+    /**
+     * One persistent writer per book. A reader visit gets a fresh monotonic
+     * epoch; leaving that reader only retires its own session, never the queue.
+     */
+    internal fun beginProgress(b:Book,onError:(Throwable)->Unit):ProgressSession {
+        val queue=progressQueues.computeIfAbsent(b.key) {
+            ProgressQueue("progress-${b.key}") { _,raw ->
+                val saved=JSONObject(raw)
+                save(b,Position.parse(saved),saved)
+            }
+        }
+        return ProgressSession(queue,queue.beginSession(onError))
     }
     @Synchronized fun save(b:Book,loc:Position,anchor:JSONObject?=null) {
         val db=writableDatabase
