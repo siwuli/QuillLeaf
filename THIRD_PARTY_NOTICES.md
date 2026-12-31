@@ -1,6 +1,6 @@
 # 第三方组件与许可声明 / Third-Party Notices
 
-本文件适用于 QuillLeaf 的公开源码与默认构建 APK，最后更新：2026-12-31。
+本文件适用于 QuillLeaf 的公开源码与默认构建 APK，最后更新：2027-01-01。
 
 项目自有代码按 [MIT License](LICENSE) 发布，Copyright (c) 2026 siwuli。下列第三方软件、vendored 代码与字体继续适用各自许可；本文件不改变、也不替代它们各自的许可。各上游组件的版权声明与许可文件应随其副本一并保留。
 
