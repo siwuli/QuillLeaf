@@ -50,6 +50,7 @@ class Messenger(private val view:WebView,private val receive:(String,JSONObject)
 }
 @SuppressLint("SetJavaScriptEnabled")
 fun engine(ctx:Context,file:File,receive:(String,JSONObject)->Unit):WebView = WebView(ctx).apply {
+    layoutParams=android.view.ViewGroup.LayoutParams(-1,-1)
     settings.javaScriptEnabled=true
     settings.allowFileAccess=false
     settings.allowContentAccess=false
@@ -66,7 +67,7 @@ fun engine(ctx:Context,file:File,receive:(String,JSONObject)->Unit):WebView = We
         }
     }
     webViewClient=object:WebViewClient() {
-        override fun shouldOverrideUrlLoading(v:WebView,r:WebResourceRequest)=true
+        override fun shouldOverrideUrlLoading(v:WebView,r:WebResourceRequest)=r.isForMainFrame || r.url.scheme!="blob"
         override fun shouldInterceptRequest(v:WebView,r:WebResourceRequest):WebResourceResponse {
             val path=r.url.path.orEmpty().removePrefix("/")
             if(r.url.scheme=="https" && r.url.host=="reader.invalid" && r.method=="GET") {
@@ -106,11 +107,17 @@ fun engine(ctx:Context,file:File,receive:(String,JSONObject)->Unit):WebView = We
     }
     fun handle(type:String,msg:JSONObject) {
         when(type) {
-            "boot" -> command("start",JSONObject().put("config",config).put("location",initial.json()).put("bookmarks",marks))
+            "boot" -> command("start",JSONObject().put("config",config).put("location",initial.json().apply {
+                val anchor=db.obj("anchor:"+b.key)
+                if(initial.cfi==anchor.str("cfi")) put("signature",anchor.str("signature")).put("page",anchor.str("page"))
+            }).put("bookmarks",marks))
             "ready" -> loading=false
             "place" -> {
                 place=msg.getJSONObject("value")
-                if(place.optBoolean("save")) db.save(b,Position.parse(place))
+                if(place.optBoolean("save")) {
+                    db.put("anchor:"+b.key,place)
+                    db.save(b,Position.parse(place))
+                }
             }
             "selection" -> selection=msg.optJSONObject("value")
             "toc" -> toc=msg.getJSONArray("value")

@@ -1,6 +1,16 @@
 import './foliate/view.js'
 import { Overlayer } from './foliate/overlayer.js'
 
+Map.groupBy ??= (xs, fn) => {
+    let i = 0
+    const groups = new Map()
+    for (const value of xs) {
+        const key=fn(value,i++)
+        if(!groups.has(key)) groups.set(key,[])
+        groups.get(key).push(value)
+    }
+    return groups
+}
 Object.groupBy ??= (xs, fn) => {
     const result = Object.create(null)
     let i = 0
@@ -20,14 +30,17 @@ const turn = async forward => {
 }
 function paint() {
     const r = view.renderer
-    const { ink, tone, font, size, height, space, edge, bold, vertical } = prefs
+    const { ink, tone, font, size, height, space, bold, vertical } = prefs
+    const edge=Math.max(16,prefs.edge)
     const [paper, text] = ink ? ['#fff','#000'] :
         [['#fcfbf7','#262521'],['#f2e6cd','#463924'],['#171a1b','#dcdad2']][tone]
     document.body.style.background = paper
+    view.style.cssText='display:block;position:fixed;inset:0;width:100vw;height:'+innerHeight+'px;'
+    r.style.cssText='display:block;width:100vw;height:'+innerHeight+'px;'
     r.toggleAttribute('animated', !ink)
     r.setAttribute('flow', scrolling() ? 'scrolled' : 'paginated')
     r.setAttribute('margin', edge+'px')
-    r.setAttribute('gap', Math.min(22,edge*200/innerWidth)+'%')
+    r.setAttribute('gap', Math.min(20,prefs.edge*100/innerWidth)+'%')
     r.setAttribute('max-column-count',innerWidth>=840?'2':'1')
     const family = ['', 'serif', 'sans-serif', 'monospace'][font]
     r.setStyles?.(`
@@ -53,6 +66,7 @@ function tap(x) {
 }
 function gestures(doc,index) {
     let start, swiped=false
+
     doc.addEventListener('touchstart',e=>{
         start=e.changedTouches[0]
         swiped=false
@@ -96,25 +110,38 @@ view.addEventListener('create-overlay',()=> {
 view.addEventListener('relocate',({detail:d})=>{
     const r=view.renderer
     const pos={cfi:d.cfi,href:d.pageItem?.href??d.tocItem?.href??'',percentage:Math.max(0,Math.min(100,100*(d.fraction??0)))}
+
     const page=scrolling()?'':r.pages>2 ? r.page+' / '+(r.pages-2) : ''
     const name=d.tocItem?.label || '第 '+((d.section?.current??0)+1)+' 章'
     lastCfi=d.cfi
     const save=ready && moved && !!d.cfi && d.cfi!==lastSave
     if(save) lastSave=d.cfi
-    send('place',{...pos,page,name,save})
-    if(!scrolling()) moved=false
+    const signature=[innerWidth,innerHeight,prefs.size,prefs.edge,prefs.space,prefs.height,prefs.font,prefs.bold,prefs.vertical].join('/')
+    send('place',{...pos,page,name,save,signature})
+    if(save && !scrolling()) moved=false
 })
+window.addEventListener("error",e=>console.error(e.message,e.error?.stack))
 async function start({config,location,bookmarks}) {
     prefs=config
     marks=bookmarks
     const blob=await (await fetch('/book.epub')).blob()
     await view.open(new File([blob],'book.epub',{type:'application/epub+zip'}))
+
     send('toc',toc(view.book.toc))
     paint()
     if(location.cfi && location.cfi.startsWith('epubcfi(')) await view.goTo(location.cfi)
     if(!lastCfi) {
         if(location.percentage>0) await view.goToFraction(Math.min(.999999,location.percentage/100))
         else await view.init({showTextStart:false})
+    }
+    const signature=[innerWidth,innerHeight,prefs.size,prefs.edge,prefs.space,prefs.height,prefs.font,prefs.bold,prefs.vertical].join('/')
+    // Same device only. Some vertical image ranges begin on the previous page.
+    if(!scrolling() && location.signature===signature && location.page) {
+        const [target,count]=location.page.split(' / ').map(Number)
+        const r=view.renderer
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+        if(count===r.pages-2 && target>0 && target<=count && Math.abs(target-r.page)<=2 && target!==r.page)
+            await r.scrollToAnchor((target-1)/Math.max(1,count-1))
     }
     lastSave=lastCfi
     ready=true
@@ -153,5 +180,6 @@ async function command(type,arg) {
         send('results',found)
     }
 }
+window.addEventListener('resize',()=>{ if(ready) { moved=false;paint() } })
 window.reader=(type,arg)=>command(type,arg).catch(error=>{console.error(String(error),error.stack);send('error',type)})
 send('boot',true)
