@@ -39,6 +39,88 @@ private fun offlineSummary(db: Store): String {
     return "${offline.size} 本 · ${formatBytes(offline.sumOf { db.file(it).length() })}"
 }
 
+@Composable
+fun TypographyControls(
+    config: JSONObject,
+    fontStore: FontStore,
+    onChange: (JSONObject) -> Unit,
+    showFontManagement: Boolean = false,
+    onOpenFonts: (() -> Unit)? = null
+) {
+    val size = config.getInt("size")
+    val height = config.getInt("height")
+    val space = config.getInt("space")
+    val edge = config.getInt("edge")
+    val weight = config.getInt("weight")
+    val vertical = config.getBoolean("vertical")
+    var fontsOpen by rememberSaveable { mutableStateOf(false) }
+    var advancedOpen by rememberSaveable { mutableStateOf(false) }
+
+    fun change(key: String, value: Any) =
+        onChange(settings(JSONObject(config.toString()).put(key, value)))
+    fun changeWeight(index: Int) {
+        val safe = index.coerceIn(0, 3)
+        onChange(settings(JSONObject(config.toString()).put("weight", safe).put("bold", safe >= 3)))
+    }
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SettingsCard {
+            SliderSettingRow("字号", "$size", size.toFloat(), 13f..42f) {
+                change("size", it.roundToInt().coerceIn(13, 42))
+            }
+            SettingDivider()
+            SliderSettingRow("行距", if (height <= 10) "原书" else "%.1f".format(height / 10.0), height.toFloat(), 10f..30f) {
+                change("height", it.roundToInt().coerceIn(10, 30))
+            }
+            SettingDivider()
+            SliderSettingRow("边距", "$edge", edge.toFloat(), 8f..48f) {
+                change("edge", it.roundToInt().coerceIn(8, 48))
+            }
+            SettingDivider()
+            SettingRow(
+                "字体", fontLabel(config, fontStore),
+                onClick = { fontsOpen = !fontsOpen },
+                trailing = {
+                    Icon(
+                        if (fontsOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        null, Modifier.padding(start = 4.dp).size(22.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            )
+        }
+        if (fontsOpen) CompactFontPicker(config, onChange)
+        SettingsCard {
+            SettingRow(
+                "字重与高级", "字重、段距、竖排",
+                onClick = { advancedOpen = !advancedOpen },
+                trailing = {
+                    Icon(
+                        if (advancedOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        null, Modifier.padding(start = 4.dp).size(22.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            )
+            if (advancedOpen) {
+                SettingDivider()
+                ChoiceSettingRow("字重", listOf("常规", "中等", "半粗", "加粗"), weight) { changeWeight(it) }
+                SettingDivider()
+                SliderSettingRow("段距", if (space == 0) "原书" else "%.1f".format(space / 10.0), space.toFloat(), 0f..24f) {
+                    change("space", it.roundToInt().coerceIn(0, 24))
+                }
+                SettingDivider()
+                SwitchRow("竖排", vertical) { change("vertical", it) }
+            }
+        }
+        if (showFontManagement && onOpenFonts != null) {
+            SettingsCard {
+                SettingRow("字体管理", "导入、下载或删除本机字体", onClick = onOpenFonts)
+            }
+        }
+    }
+}
+
 /**
  * The complete reading settings tree. It is reused by the reader quick panel and the library,
  * owns its own sub-page back stack, and persists every change through onChange immediately.
@@ -121,43 +203,14 @@ fun ReadingSettingsFlow(
         }
 
         "group:typography" -> SettingsScaffold("排版", ::goBack) {
-            SettingsCard {
-                SliderSettingRow("字号", "$size", size.toFloat(), 13f..42f) { change("size", it.roundToInt().coerceIn(13, 42)) }
-                SettingDivider()
-                ChoiceSettingRow("字重", listOf("常规", "中等", "半粗", "加粗"), weight) { changeWeight(it) }
-                SettingDivider()
-                SettingRow("字体", fontLabel(config, fontStore), onClick = { go("fonts") })
-                SettingDivider()
-                SliderSettingRow("行距", if (height <= 10) "原书" else "%.1f".format(height / 10.0), height.toFloat(), 10f..30f) {
-                    change("height", it.roundToInt().coerceIn(10, 30))
-                }
-                SettingDivider()
-                SliderSettingRow("段距", if (space == 0) "原书" else "%.1f".format(space / 10.0), space.toFloat(), 0f..24f) {
-                    change("space", it.roundToInt().coerceIn(0, 24))
-                }
-                SettingDivider()
-                SliderSettingRow("边距", "$edge", edge.toFloat(), 8f..48f) { change("edge", it.roundToInt().coerceIn(8, 48)) }
-                SettingDivider()
-                SwitchRow("竖排", vertical) { change("vertical", it) }
-            }
+            TypographyControls(
+                config, fontStore, onChange,
+                showFontManagement = true,
+                onOpenFonts = { go("fonts") }
+            )
         }
 
-        "fonts" -> SettingsScaffold("字体与间距", ::goBack) {
-            SettingsCard {
-                ChoiceSettingRow("字重", listOf("常规", "中等", "半粗", "加粗"), weight) { changeWeight(it) }
-                SettingDivider()
-                SliderSettingRow("行距", if (height <= 10) "原书" else "%.1f".format(height / 10.0), height.toFloat(), 10f..30f) {
-                    change("height", it.roundToInt().coerceIn(10, 30))
-                }
-                SettingDivider()
-                SliderSettingRow("段距", if (space == 0) "原书" else "%.1f".format(space / 10.0), space.toFloat(), 0f..24f) {
-                    change("space", it.roundToInt().coerceIn(0, 24))
-                }
-                SettingDivider()
-                SliderSettingRow("边距", "$edge", edge.toFloat(), 8f..48f) { change("edge", it.roundToInt().coerceIn(8, 48)) }
-                SettingDivider()
-                SwitchRow("竖排", vertical) { change("vertical", it) }
-            }
+        "fonts" -> SettingsScaffold("字体管理", ::goBack) {
             FontsPage(config, onChange)
         }
 

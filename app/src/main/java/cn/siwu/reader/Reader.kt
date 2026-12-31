@@ -14,6 +14,7 @@ import android.view.WindowManager
 import android.webkit.*
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -30,9 +31,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -193,6 +196,7 @@ fun Reader(
     var error by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
+    var searched by remember { mutableStateOf(false) }
     var drag by remember { mutableStateOf<Float?>(null) }
     var dayTone by rememberSaveable { mutableStateOf(if (config.getInt("tone") !in listOf(2, 4)) config.getInt("tone") else 0) }
     val tone = live.getInt("tone")
@@ -226,15 +230,15 @@ fun Reader(
     }
     fun open(next: String) {
         backStack.value = backStack.value + panel
+        if (next == "search") {
+            searching = false
+            searched = false
+        }
         panel = next
     }
     fun back() {
         if (removal != null) {
             removal = null
-            return
-        }
-        if (panel == "settings") {
-            closePanels()
             return
         }
         if (backStack.value.isNotEmpty()) {
@@ -245,7 +249,8 @@ fun Reader(
         when (panel) {
             "" -> exit()
             "main" -> panel = ""
-            "advanced" -> panel = "settings"
+            "settings" -> panel = ""
+            "advanced" -> panel = "main"
             else -> panel = "main"
         }
     }
@@ -310,11 +315,13 @@ fun Reader(
             "results" -> {
                 results = msg.getJSONArray("value")
                 searching = false
+                searched = true
             }
             "error" -> {
                 error = "阅读引擎未能完成操作"
                 loading = false
                 searching = false
+                searched = true
             }
         }
     }
@@ -430,7 +437,12 @@ fun Reader(
     ) {
         val boxWidth = maxWidth
         val boxHeight = maxHeight
-        val sheetWidth = Modifier.align(Alignment.BottomCenter).then(if (boxWidth > 640.dp) Modifier.width(640.dp) else Modifier.fillMaxWidth())
+        val touch = LocalUiSize.current.touch
+        val landscape = boxWidth > boxHeight || boxHeight < 420.dp
+        val scrimActive = panel == "main" || panel == "settings" || secondary
+        val panelTop = with(density) { safeTopPx.toDp() }
+        val panelBottom = with(density) { safeBottomPx.toDp() }
+        val panelEnd = with(density) { systemRightPx.toDp() }
         Column(Modifier.fillMaxSize().padding(safeArea)) {
             if (showTopInfo) {
                 Box(
@@ -492,37 +504,47 @@ fun Reader(
             }
         }
 
+        if (scrimActive) {
+            Box(
+                Modifier.fillMaxSize().pointerInput(panel) {
+                    detectTapGestures(onTap = { closePanels() })
+                }
+            )
+        }
+
         if (showTop) {
             Surface(
                 Modifier.fillMaxWidth().align(Alignment.TopCenter)
                     .padding(top = with(density) { safeTopPx.toDp() }),
                 color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 1.dp,
-                shadowElevation = 1.dp
+                tonalElevation = 0.dp,
+                shadowElevation = if (ink) 0.dp else 1.dp
             ) {
                 Row(
-                    Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 4.dp),
+                    Modifier.fillMaxWidth().heightIn(min = touch).padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton({ exit() }, Modifier.size(48.dp)) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, "退出阅读")
+                    IconButton({ exit() }, Modifier.size(touch)) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, "退出阅读", Modifier.size(22.dp))
                     }
-                    Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                    val chapter = place.str("name").ifBlank { b.title }
+                    Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                         Text(
-                            place.str("name").ifBlank { b.title }, fontSize = 14.sp,
+                            chapter, fontSize = 15.sp, lineHeight = 20.sp,
                             fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis
                         )
-                        Text(
-                            b.title, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        if (chapter.trim() != b.title.trim()) Text(
+                            b.title, fontSize = 12.sp, lineHeight = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1, overflow = TextOverflow.Ellipsis
                         )
                     }
                     val cfi = place.str("cfi")
-                    val existing = marks.objects().find { it.str("href") == cfi && !it.optBoolean("highlight") }
-                    IconButton({ toggleBookmark() }, Modifier.size(48.dp), enabled = cfi.isNotEmpty()) {
+                    val bookmarked = marks.objects().any { it.str("href") == cfi && !it.optBoolean("highlight") }
+                    IconToggleButton(bookmarked, { toggleBookmark() }, Modifier.size(touch), enabled = cfi.isNotEmpty()) {
                         Icon(
-                            if (existing == null) Icons.Outlined.BookmarkBorder else Icons.Filled.Bookmark,
-                            if (existing == null) "添加书签" else "移除书签"
+                            if (bookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                            if (bookmarked) "移除书签" else "添加书签", Modifier.size(22.dp)
                         )
                     }
                 }
@@ -530,16 +552,25 @@ fun Reader(
         }
 
         if (panel == "main") {
-            ReaderSheet(sheetWidth.heightIn(max = boxHeight * .56f), bottomInset = showNav) {
-                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+            ReaderPanel(
+                landscape, boxWidth, boxHeight, panelTop, panelBottom, panelEnd,
+                fraction = .60f, bottomInset = showNav, ink = ink
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Row(
-                        Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                        Modifier.fillMaxWidth().heightIn(min = touch),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(place.str("page").ifBlank { "全书进度" }, Modifier.widthIn(min = 48.dp), fontSize = 12.sp, maxLines = 1)
+                        Text(
+                            place.str("page").ifBlank { "全书进度" }, Modifier.widthIn(min = 64.dp),
+                            fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
                         Slider(
                             drag ?: place.optDouble("percentage", 0.0).toFloat(), { drag = it },
-                            Modifier.weight(1f).padding(horizontal = 8.dp), valueRange = 0f..100f,
+                            Modifier.weight(1f).heightIn(min = touch).padding(horizontal = 8.dp), valueRange = 0f..100f,
                             onValueChangeFinished = {
                                 drag?.let { command("fraction", it / 100f) }
                                 drag = null
@@ -548,7 +579,8 @@ fun Reader(
                         )
                         Text(
                             "%.1f%%".format(drag ?: place.optDouble("percentage", 0.0).toFloat()),
-                            Modifier.widthIn(min = 44.dp), fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.End
+                            Modifier.widthIn(min = 48.dp), fontSize = 12.sp,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.End
                         )
                     }
                     Row(
@@ -557,42 +589,25 @@ fun Reader(
                     ) {
                         TextButton(
                             { command("chapter", false); closePanels() },
-                            Modifier.weight(1f).heightIn(min = 44.dp),
+                            Modifier.weight(1f).heightIn(min = touch),
                             enabled = place.optBoolean("hasPrev", false)
                         ) {
-                            Icon(Icons.Outlined.SkipPrevious, null, Modifier.size(20.dp))
-                            Text("上一章", Modifier.padding(start = 4.dp))
+                            Icon(Icons.Outlined.SkipPrevious, null, Modifier.size(22.dp))
+                            Text("上一章", Modifier.padding(start = 4.dp), fontSize = 14.sp)
                         }
-                        VerticalDivider(Modifier.height(22.dp))
+                        VerticalDivider(Modifier.height(24.dp))
                         TextButton(
                             { command("chapter", true); closePanels() },
-                            Modifier.weight(1f).heightIn(min = 44.dp),
+                            Modifier.weight(1f).heightIn(min = touch),
                             enabled = place.optBoolean("hasNext", false)
                         ) {
-                            Text("下一章", Modifier.padding(end = 4.dp))
-                            Icon(Icons.Outlined.SkipNext, null, Modifier.size(20.dp))
+                            Text("下一章", Modifier.padding(end = 4.dp), fontSize = 14.sp)
+                            Icon(Icons.Outlined.SkipNext, null, Modifier.size(22.dp))
                         }
                     }
-                    Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        MainMenuEntry("目录", Icons.AutoMirrored.Outlined.MenuBook) { open("toc") }
-                        MainMenuEntry(if (darkTone) "日间" else "夜间", if (darkTone) Icons.Outlined.LightMode else Icons.Outlined.DarkMode) { toggleNight() }
-                        MainMenuEntry("阅读设置", Icons.Outlined.Tune) { open("settings") }
-                        MainMenuEntry("搜索", Icons.Outlined.Search) { open("search") }
-                    }
-                }
-            }
-        }
-
-        if (panel == "settings") {
-            ReaderSheet(sheetWidth.heightIn(max = boxHeight * .62f), bottomInset = showNav) {
-                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                     QuickReadingControls(
                         live,
                         onChange = { next -> update(settings(next)) },
-                        onOpenTypography = {
-                            advancedStart = "fonts"
-                            open("advanced")
-                        },
                         onOpenDisplay = {
                             advancedStart = "group:display"
                             open("advanced")
@@ -602,40 +617,80 @@ fun Reader(
                             open("advanced")
                         }
                     )
+                    HorizontalDivider(
+                        Modifier.padding(vertical = 2.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f)
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        MainMenuEntry("目录", Icons.AutoMirrored.Outlined.MenuBook) { open("toc") }
+                        MainMenuEntry(if (darkTone) "日间" else "夜间", if (darkTone) Icons.Outlined.LightMode else Icons.Outlined.DarkMode) { toggleNight() }
+                        MainMenuEntry("排版", Icons.Outlined.Tune) { open("settings") }
+                        MainMenuEntry("搜索", Icons.Outlined.Search) { open("search") }
+                    }
+                }
+            }
+        }
+
+        if (panel == "settings") {
+            ReaderPanel(
+                landscape, boxWidth, boxHeight, panelTop, panelBottom, panelEnd,
+                fraction = .52f, bottomInset = showNav, ink = ink
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = touch),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("排版", Modifier.weight(1f), fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold)
+                    TextButton(
+                        { advancedStart = "group:typography"; open("advanced") },
+                        Modifier.heightIn(min = touch)
+                    ) { Text("全部设置", fontSize = 13.sp) }
+                    IconButton({ closePanels() }, Modifier.size(touch)) {
+                        Icon(Icons.Outlined.Close, "关闭排版", Modifier.size(22.dp))
+                    }
+                }
+                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
+                    TypographyControls(live, fontStore, onChange = { next -> update(settings(next)) })
                 }
             }
         }
 
         if (secondary) {
-            ReaderSheet(
-                sheetWidth.heightIn(max = boxHeight * .72f).then(if (panel == "search") Modifier.imePadding() else Modifier),
-                bottomInset = showNav
+            ReaderPanel(
+                landscape, boxWidth, boxHeight, panelTop, panelBottom, panelEnd,
+                fraction = .72f, bottomInset = showNav, ink = ink, applyIme = panel == "search"
             ) {
                 if (panel == "search") {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("搜索全书", Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                    Row(Modifier.fillMaxWidth().heightIn(min = touch), verticalAlignment = Alignment.CenterVertically) {
+                        Text("搜索全书", Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 18.sp, lineHeight = 24.sp)
                         TextButton({ open("bookmarks") }) { Text("书签") }
                         TextButton({ closePanels() }) { Text("关闭") }
                     }
                     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
-                            query, { query = it }, Modifier.weight(1f), singleLine = true,
+                            query, { value -> query = value; searched = false; searching = false },
+                            Modifier.weight(1f), singleLine = true,
                             placeholder = { Text("输入关键词") }
                         )
                         TextButton(
-                            { searching = true; command("search", query) },
+                            {
+                                searching = true
+                                searched = false
+                                results = JSONArray()
+                                command("search", query)
+                            },
                             enabled = query.isNotBlank() && !searching
                         ) { Text(if (searching) "查找中" else "查找") }
                     }
                 } else {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = touch), verticalAlignment = Alignment.CenterVertically) {
                         val tabs = listOf("目录", "书签", "划线")
                         val names = listOf("toc", "bookmarks", "highlights")
                         Box(Modifier.weight(1f)) {
                             Choices(tabs, names.indexOf(panel)) { panel = names[it] }
                         }
-                        IconButton({ open("search") }, Modifier.size(48.dp)) {
-                            Icon(Icons.Outlined.Search, "搜索全书")
+                        IconButton({ open("search") }, Modifier.size(touch)) {
+                            Icon(Icons.Outlined.Search, "搜索全书", Modifier.size(22.dp))
                         }
                         TextButton({ closePanels() }) { Text("关闭") }
                     }
@@ -647,40 +702,45 @@ fun Reader(
                     else -> marks.objects().filter { it.optBoolean("highlight") }
                 }
                 val current = if (panel == "toc") entries.indexOfFirst { it.str("name").trim() == place.str("name").trim() } else -1
-                val listHeight = (boxHeight * .40f).coerceAtLeast(112.dp).coerceAtMost(340.dp)
+                val listModifier = Modifier.fillMaxWidth().weight(1f)
                 key(panel) {
                     LazyColumn(
-                        Modifier.fillMaxWidth().height(listHeight),
+                        listModifier,
                         state = rememberLazyListState((current - 2).coerceAtLeast(0))
                     ) {
                         if (entries.isEmpty()) item {
                             Text(
                                 when (panel) {
-                                    "search" -> "暂无结果"
+                                    "search" -> when {
+                                        searching -> "正在搜索…"
+                                        !searched -> "输入关键词搜索全书"
+                                        else -> "没有找到匹配内容"
+                                    }
                                     "toc" -> "暂无目录"
                                     "bookmarks" -> "暂无书签"
                                     else -> "暂无划线"
                                 },
-                                Modifier.padding(18.dp)
+                                Modifier.padding(18.dp), fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         itemsIndexed(entries) { index, item ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (index == current) Icon(
-                                    Icons.AutoMirrored.Outlined.MenuBook, "当前章节", Modifier.size(20.dp),
+                                    Icons.AutoMirrored.Outlined.MenuBook, "当前章节", Modifier.size(22.dp),
                                     tint = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
-                                    item.str("name"), Modifier.weight(1f).clickable {
+                                    item.str("name"), Modifier.weight(1f).heightIn(min = touch).clickable(role = Role.Button) {
                                         command("jump", item.str("href"))
                                         closePanels()
-                                    }.padding(horizontal = 10.dp, vertical = 13.dp),
+                                    }.padding(horizontal = 10.dp, vertical = 8.dp),
                                     fontWeight = if (index == current) FontWeight.Bold else FontWeight.Normal,
                                     maxLines = 3, overflow = TextOverflow.Ellipsis, fontSize = 15.sp
                                 )
                                 if (panel == "bookmarks" || panel == "highlights") IconButton(
-                                    { removal = item }, Modifier.size(48.dp)
-                                ) { Icon(Icons.Outlined.MoreHoriz, "管理记录") }
+                                    { removal = item }, Modifier.size(touch)
+                                ) { Icon(Icons.Outlined.MoreHoriz, "管理记录", Modifier.size(22.dp)) }
                             }
                         }
                     }
@@ -703,7 +763,9 @@ fun Reader(
             Surface(
                 Modifier.fillMaxWidth().align(Alignment.BottomCenter)
                     .border(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 0.dp,
+                shadowElevation = if (ink) 0.dp else 2.dp
             ) {
                 Row(
                     Modifier.padding(horizontal = 14.dp, vertical = 8.dp).navigationBarsPadding(),
@@ -803,40 +865,56 @@ private fun ReaderBattery(color: Color) {
 }
 
 @Composable
-private fun ReaderSheet(
-    modifier: Modifier,
+private fun BoxScope.ReaderPanel(
+    landscape: Boolean,
+    boxWidth: Dp,
+    boxHeight: Dp,
+    safeTop: Dp,
+    safeBottom: Dp,
+    systemEnd: Dp,
+    fraction: Float,
     bottomInset: Boolean,
+    ink: Boolean,
+    applyIme: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val shape = if (landscape) RoundedCornerShape(16.dp)
+        else RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+    val sideWidth = minOf(336.dp / LocalUiSize.current.scale, (boxWidth - 24.dp).coerceAtLeast(240.dp))
+    val placement = if (landscape) {
+        Modifier.align(Alignment.CenterEnd)
+            .padding(top = safeTop + 8.dp, bottom = safeBottom + 8.dp, end = systemEnd + 8.dp)
+            .width(sideWidth).fillMaxHeight()
+    } else {
+        Modifier.align(Alignment.BottomCenter)
+            .then(if (boxWidth > 640.dp) Modifier.width(640.dp) else Modifier.fillMaxWidth())
+            .height((boxHeight * fraction).coerceAtLeast(220.dp))
+    }
     Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+        modifier = placement.then(if (applyIme) Modifier.imePadding() else Modifier),
+        shape = shape,
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp,
-        shadowElevation = 6.dp
+        tonalElevation = 0.dp,
+        shadowElevation = if (ink) 0.dp else 2.dp,
+        border = if (ink) BorderStroke(1.dp, Color.Black) else null
     ) {
         Column(
-            Modifier.fillMaxWidth().then(if (bottomInset) Modifier.navigationBarsPadding() else Modifier)
-                .padding(start = 14.dp, end = 14.dp, top = 7.dp, bottom = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Box(
-                Modifier.width(34.dp).height(4.dp)
-                    .background(MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(2.dp))
-            )
-            Spacer(Modifier.height(6.dp))
-            Column(Modifier.fillMaxWidth(), content = content)
-        }
+            Modifier.fillMaxSize()
+                .then(if (bottomInset && !landscape) Modifier.navigationBarsPadding() else Modifier)
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+            content = content
+        )
     }
 }
 
 @Composable
 private fun RowScope.MainMenuEntry(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+    val touch = LocalUiSize.current.touch
     Column(
-        Modifier.weight(1f).heightIn(min = 58.dp).clickable(onClick = onClick).padding(vertical = 4.dp),
+        Modifier.weight(1f).heightIn(min = touch).clickable(role = Role.Button, onClick = onClick).padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
     ) {
-        Icon(icon, null, Modifier.size(23.dp), tint = MaterialTheme.colorScheme.onSurface)
-        Text(label, Modifier.padding(top = 3.dp), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
+        Icon(icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurface)
+        Text(label, Modifier.padding(top = 4.dp), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
     }
 }

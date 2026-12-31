@@ -331,6 +331,124 @@ fun fontLabel(config: JSONObject, store: FontStore): String {
 }
 
 @Composable
+fun CompactFontPicker(config: JSONObject, onChange: (JSONObject) -> Unit) {
+    val context = LocalContext.current
+    val store = remember { FontStore(context) }
+    val bundled by produceState<Map<ReaderFace, FontPreviewState>>(emptyMap(), context.assets) {
+        value = withContext(Dispatchers.IO) {
+            ReaderFace.entries.filter { it.asset != null }.associateWith { face ->
+                runCatching { FontFamily(Typeface.createFromAsset(context.assets, requireNotNull(face.asset))) }
+                    .fold({ FontPreviewState.Ready(it) }, { FontPreviewState.Unavailable })
+            }
+        }
+    }
+    val customFonts = remember { store.list() }
+    val previews by produceState<Map<String, FontPreviewState>>(
+        initialValue = emptyMap(),
+        customFonts.map { Triple(it.id, it.sha256, store.file(it).lastModified()) }
+    ) {
+        value = customFonts.associate { it.id to FontPreviewState.Loading }
+        value = withContext(Dispatchers.IO) {
+            customFonts.associate { meta ->
+                val preview = runCatching { FontFamily(Typeface.createFromFile(store.file(meta))) }
+                    .fold({ FontPreviewState.Ready(it) }, { FontPreviewState.Unavailable })
+                meta.id to preview
+            }
+        }
+    }
+    val selectedId = config.str("fontId")
+    val touch = LocalUiSize.current.touch
+    fun apply(next: JSONObject) = onChange(settings(next))
+    fun chooseBuiltIn(index: Int) = apply(JSONObject(config.toString()).put("font", index).put("fontId", ""))
+    fun chooseCustom(meta: FontMeta) = apply(JSONObject(config.toString()).put("fontId", meta.id))
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SettingsSectionLabel("选择字体")
+        SettingsCard {
+            ReaderFace.entries.forEachIndexed { index, face ->
+                val selected = selectedId.isBlank() && config.optInt("font", 0) == face.slot
+                val sample = when (face) {
+                    ReaderFace.ORIGINAL -> null
+                    ReaderFace.MONO -> "Aa Bb  0123456789  iIlW"
+                    else -> FONT_PREVIEW_TEXT
+                }
+                val preview = when (face) {
+                    ReaderFace.MONO -> FontPreviewState.Ready(FontFamily.Monospace)
+                    else -> bundled[face] ?: FontPreviewState.Loading
+                }
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = if (sample == null) touch else touch + 12.dp)
+                        .selectable(selected = selected, role = Role.RadioButton) { chooseBuiltIn(face.slot) }
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(face.label, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        if (sample != null) when (preview) {
+                            is FontPreviewState.Ready -> Text(
+                                sample, fontFamily = preview.family, fontSize = 17.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                            FontPreviewState.Loading -> Text(
+                                "加载中…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            FontPreviewState.Unavailable -> Text(
+                                "字体加载失败", fontSize = 13.sp, color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                    if (selected) Icon(
+                        Icons.Outlined.CheckCircle, "已选字体", Modifier.size(22.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+                if (index < ReaderFace.entries.lastIndex) SettingDivider()
+            }
+        }
+        if (customFonts.isNotEmpty()) {
+            SettingsCard {
+                customFonts.forEachIndexed { index, meta ->
+                    val selected = selectedId == meta.id
+                    val preview = previews[meta.id] ?: FontPreviewState.Loading
+                    val family = (preview as? FontPreviewState.Ready)?.family
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = touch + 12.dp)
+                            .selectable(selected = selected, role = Role.RadioButton) { chooseCustom(meta) }
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                meta.name, fontSize = 15.sp, fontWeight = FontWeight.Medium, fontFamily = family,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                            when (preview) {
+                                is FontPreviewState.Ready -> Text(
+                                    FONT_PREVIEW_TEXT, fontSize = 16.sp, fontFamily = family,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                FontPreviewState.Loading -> Text(
+                                    "加载中…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                FontPreviewState.Unavailable -> Text(
+                                    "无法预览", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (selected) Icon(
+                            Icons.Outlined.CheckCircle, "已选字体", Modifier.size(22.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    if (index < customFonts.lastIndex) SettingDivider()
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun FontsPage(
     config: JSONObject,
     onChange: (JSONObject) -> Unit,
@@ -500,8 +618,6 @@ fun FontsPage(
                 )
             }
         }
-        Text("当前：${fontLabel(config, store)}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
         SettingsSectionLabel("阅读字体")
         SettingsCard {
             ReaderFace.entries.forEach { face ->
