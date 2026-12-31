@@ -1,6 +1,11 @@
 package cn.siwu.reader
 
 import android.content.Context
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.automirrored.outlined.*
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -88,7 +93,12 @@ fun engine(ctx:Context,file:File,receive:(String,JSONObject)->Unit):WebView = We
     val ink=config.getBoolean("ink")
     val screen=LocalScreen.current
     var view by remember { mutableStateOf<WebView?>(null) }
-    var panel by remember { mutableStateOf("") }
+    var panel by rememberSaveable { mutableStateOf("") }
+    var removal by remember {mutableStateOf<JSONObject?>(null)}
+    var draftText by rememberSaveable {mutableStateOf<String?>(null)}
+    val draft=remember(draftText) {draftText?.let {JSONObject(it)}}
+    val live=remember(config,draft){ JSONObject((draft?:config).toString()).put("ink",ink) }
+    val latest by rememberUpdatedState(config)
     var place by remember { mutableStateOf(initial.json()) }
     var toc by remember { mutableStateOf(JSONArray()) }
     var results by remember { mutableStateOf(JSONArray()) }
@@ -101,6 +111,12 @@ fun engine(ctx:Context,file:File,receive:(String,JSONObject)->Unit):WebView = We
     var drag by remember { mutableStateOf<Float?>(null) }
     fun command(type:String,arg:Any) {
         view?.evaluateJavascript("window.reader?.("+JSONObject.quote(type)+","+(if(arg is String) JSONObject.quote(arg) else arg.toString())+")",null)
+    }
+    fun finish(accept:Boolean) {
+        val edited=draftText?.let{JSONObject(it)}
+        if(accept && edited!=null && settings(latest).toString()!=edited.toString()) update(edited)
+        draftText=null
+        panel=""
     }
     fun changeMarks(items:List<JSONObject>) {
         marks=JSONArray(items)
@@ -126,13 +142,14 @@ fun engine(ctx:Context,file:File,receive:(String,JSONObject)->Unit):WebView = We
             }
             "selection" -> selection=msg.optJSONObject("value")
             "toc" -> toc=msg.getJSONArray("value")
-            "bar" -> panel=if(panel=="") "main" else ""
+            "bar" -> if(panel=="排版")finish(false) else panel=if(panel=="") "main" else ""
             "results" -> {results=msg.getJSONArray("value");searching=false}
             "error" -> {error="阅读引擎未能完成操作";loading=false;searching=false}
         }
     }
     fun back() {
-        when(panel) { "" -> exit(); "main" -> panel=""; else -> panel="main" }
+        if(removal!=null) { removal=null;return }
+        when(panel) { "排版"->finish(false); "" -> exit(); "main" -> panel=""; else -> panel="main" }
     }
     BackHandler { back() }
     val window=activity.window
@@ -153,13 +170,16 @@ fun engine(ctx:Context,file:File,receive:(String,JSONObject)->Unit):WebView = We
             view?.apply { stopLoading(); removeJavascriptInterface("Siwu"); destroy() }
         }
     }
-    LaunchedEffect(config,panel) {
-        val light=config.getInt("light")
+    LaunchedEffect(live,loading) {
+        if(!loading) command("config",live)
+    }
+    LaunchedEffect(live,panel) {
+        val light=live.getInt("light")
         window.attributes=window.attributes.apply { screenBrightness=if(light<0) -1f else light.coerceAtLeast(2)/100f }
-        activity.turnKey=if(config.getBoolean("keys") && panel=="") ({forward->command("turn",forward)}) else null
+        activity.turnKey=if(live.getBoolean("keys") && panel=="") ({forward->command("turn",forward)}) else null
     }
     LaunchedEffect(Unit) { delay(15000);if(loading) {error="打开超时，请检查 EPUB 和系统 WebView";loading=false} }
-    val paper=if(ink) Color.White else listOf(Color(0xFFFCFBF7),Color(0xFFF2E6CD),Color(0xFF171A1B))[config.getInt("tone")]
+    val paper=if(ink) Color.White else listOf(Color(0xFFFCFBF7),Color(0xFFF2E6CD),Color(0xFF171A1B))[live.getInt("tone")]
     Box(Modifier.fillMaxSize().background(paper)) {
         AndroidView(factory={ctx->engine(ctx,db.file(b),::handle).also {view=it}},modifier=Modifier.fillMaxSize())
         if(loading) Text("正在排版…",Modifier.align(Alignment.Center))
@@ -170,7 +190,12 @@ fun engine(ctx:Context,file:File,receive:(String,JSONObject)->Unit):WebView = We
                 Text(place.str("page")+"   "+("%.1f%%".format(place.optDouble("percentage",0.0))),fontSize=10.sp,lineHeight=14.sp,color=color)
             }
             selection?.let { mark ->
-                Button({changeMarks(marks.objects()+mark);selection=null},Modifier.align(Alignment.BottomCenter).padding(28.dp)) {Text("高亮选文")}
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val y=mark.optDouble("bottom",0.5).toFloat().coerceIn(0f,1f)
+                    val top=mark.optDouble("top",0.5).toFloat().coerceIn(0f,1f)
+                    val dy=if(y<.74f)maxHeight*y+34.dp else maxHeight*top-108.dp
+                    Button({changeMarks(marks.objects()+mark);selection=null},Modifier.align(Alignment.TopCenter).offset(y=dy.coerceIn(0.dp,(maxHeight-56.dp).coerceAtLeast(0.dp)))) {Text("划线")}
+                }
             }
         }
         if(error!="") Surface(Modifier.align(Alignment.Center)) {
@@ -178,47 +203,81 @@ fun engine(ctx:Context,file:File,receive:(String,JSONObject)->Unit):WebView = We
         }
         if(panel!="") {
             Surface(Modifier.fillMaxWidth().align(Alignment.TopCenter)) {
-                Row(Modifier.padding(6.dp),verticalAlignment=Alignment.CenterVertically) {
-                    TextButton(exit){ Text("返回") }
-                    Text(b.title,Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
+                Row(Modifier.height(56.dp).padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically) {
+                    IconButton({if(panel=="排版") finish(true);exit()}){Icon(Icons.AutoMirrored.Outlined.ArrowBack,"退出阅读")}
+                    Column(Modifier.weight(1f)) {
+                        Text(place.str("name").ifBlank {b.title},fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        Text(b.title,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     val cfi=place.str("cfi")
                     val existing=marks.objects().find { it.str("href")==cfi && !it.optBoolean("highlight") }
-                    TextButton({
+                    IconButton({
                         if(existing==null) changeMarks(marks.objects()+JSONObject().put("name",place.str("name")+" · "+("%.1f%%".format(place.optDouble("percentage")))).put("href",cfi))
-                        else changeMarks(marks.objects().filter { it.str("href")!=cfi })
-                    },enabled=cfi.isNotEmpty()) {Text(if(existing==null) "加书签" else "取消书签")}
+                        else removal=existing
+                    },enabled=cfi.isNotEmpty() && panel!="排版") {
+                        Icon(if(existing==null) Icons.Outlined.BookmarkBorder else Icons.Filled.Bookmark,if(existing==null)"添加书签" else "移除书签")
+                    }
+                    IconButton({if(panel=="排版")finish(true); panel="更多"}) {Icon(Icons.Outlined.MoreHoriz,"更多")}
                 }
             }
-            Surface(Modifier.fillMaxWidth().align(Alignment.BottomCenter).then(if(panel=="main") Modifier.height(158.dp) else Modifier.fillMaxHeight(.61f))) {
+            val height=when(panel) {"main"->Modifier.height(135.dp);"排版"->Modifier.fillMaxHeight(.47f);"更多"->Modifier.heightIn(max=300.dp);else->Modifier.fillMaxHeight(.59f)}
+            Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().then(height),
+                shape=RoundedCornerShape(topStart=18.dp,topEnd=18.dp)) {
                 Column(Modifier.padding(horizontal=16.dp,vertical=6.dp)) {
+                    Box(Modifier.align(Alignment.CenterHorizontally).width(32.dp).height(3.dp)
+                        .background(MaterialTheme.colorScheme.outline,RoundedCornerShape(3.dp)))
                     if(panel=="main") {
                         Row(verticalAlignment=Alignment.CenterVertically) {
-                            Text(place.str("name"),Modifier.weight(1f),maxLines=1)
-                            Text("%.1f%%".format((drag ?: place.optDouble("percentage").toFloat())))
+                            Text(place.str("page").ifBlank {"全书进度"},Modifier.widthIn(min=48.dp),fontSize=13.sp)
+                            Slider(drag ?: place.optDouble("percentage",0.0).toFloat(),{drag=it},Modifier.weight(1f).padding(horizontal=10.dp),valueRange=0f..100f,
+                                onValueChangeFinished={drag?.let {command("fraction",it/100f)};drag=null;panel=""})
+                            Text("%.1f%%".format(drag ?: place.optDouble("percentage").toFloat()),fontSize=13.sp)
                         }
-                        Slider(drag ?: place.optDouble("percentage",0.0).toFloat(),{drag=it},valueRange=0f..100f,
-                            onValueChangeFinished={drag?.let {command("fraction",it/100f)};drag=null;panel=""})
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                            listOf("目录","书签","搜索","排版").forEach {name-> TextButton({panel=name}) {Text(name)} }
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceAround) {
+                            listOf("目录" to Icons.AutoMirrored.Outlined.List,"排版" to Icons.Outlined.TextFields,"搜索" to Icons.Outlined.Search).forEach { (name,icon)->
+                                Column(Modifier.weight(1f).clickable {panel=name}.padding(vertical=4.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+                                    Icon(icon,null);Text(name,fontSize=13.sp)
+                                }
+                            }
+                        }
+                    } else if(panel=="排版") {
+                        Controls(live,{draftText=it.toString()},{finish(false)},{finish(true)})
+                    } else if(panel=="更多") {
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            Row(verticalAlignment=Alignment.CenterVertically) {
+                                Text("阅读设备",Modifier.weight(1f),fontWeight=FontWeight.SemiBold)
+                                TextButton({panel=""}){Text("完成")}
+                            }
+                            DeviceControls()
                         }
                     } else {
                         Row(verticalAlignment=Alignment.CenterVertically) {
-                            Text(panel,Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
-                            TextButton({panel=""}) {Text("完成")}
-                        }
-                        if(panel=="排版") Controls(config) {next->update(next);command("config",next)}
-                        else {
-                            if(panel=="搜索") Row(verticalAlignment=Alignment.CenterVertically) {
-                                OutlinedTextField(query,{query=it},Modifier.weight(1f),singleLine=true,placeholder={Text("搜索全书")})
-                                TextButton({searching=true;command("search",query)},enabled=query.isNotBlank()&&!searching){Text(if(searching)"查找中" else "查找")}
+                            if(panel=="搜索") Text("搜索全书",Modifier.weight(1f),fontWeight=FontWeight.SemiBold)
+                            else Box(Modifier.weight(1f)) {
+                                val tabs=listOf("目录","书签","划线")
+                                Choices(tabs,tabs.indexOf(panel)){panel=tabs[it]}
                             }
-                            val items=when(panel){"目录"->toc;"书签"->marks;else->results}.objects()
-                            LazyColumn {
-                                if(items.isEmpty()) item {Text(if(panel=="搜索")"暂无结果" else "暂无"+panel,Modifier.padding(16.dp))}
-                                items(items) { item ->
+                            TextButton({panel=""}){Text("完成")}
+                        }
+                        if(panel=="搜索") Row(verticalAlignment=Alignment.CenterVertically) {
+                            OutlinedTextField(query,{query=it},Modifier.weight(1f),singleLine=true,placeholder={Text("输入关键词")})
+                            TextButton({searching=true;command("search",query)},enabled=query.isNotBlank()&&!searching){Text(if(searching)"查找中" else "查找")}
+                        }
+                        val entries=when(panel) {
+                            "目录"->toc.objects()
+                            "搜索"->results.objects()
+                            else->marks.objects().filter{it.optBoolean("highlight")==(panel=="划线")}
+                        }
+                        val current=if(panel=="目录") entries.indexOfFirst {it.str("name").trim()==place.str("name").trim()} else -1
+                        key(panel) {
+                            LazyColumn(state=rememberLazyListState((current-2).coerceAtLeast(0))) {
+                                if(entries.isEmpty())item {Text(if(panel=="搜索")"暂无结果" else "暂无"+panel,Modifier.padding(18.dp))}
+                                itemsIndexed(entries){index,item->
                                     Row(verticalAlignment=Alignment.CenterVertically) {
-                                        Text(item.str("name"),Modifier.weight(1f).clickable {command("jump",item.str("href"));panel=""}.padding(vertical=15.dp))
-                                        if(panel=="书签") TextButton({changeMarks(items.filter { it!==item })}){Text("移除")}
+                                        if(index==current) Icon(Icons.Outlined.MenuBook,"当前章节",Modifier.size(20.dp),tint=MaterialTheme.colorScheme.primary)
+                                        Text(item.str("name"),Modifier.weight(1f).clickable {command("jump",item.str("href"));panel=""}.padding(horizontal=10.dp,vertical=15.dp),
+                                            fontWeight=if(index==current) FontWeight.Bold else FontWeight.Normal,maxLines=3,overflow=TextOverflow.Ellipsis)
+                                        if(panel=="书签"||panel=="划线")IconButton({removal=item}){Icon(Icons.Outlined.MoreHoriz,"管理记录")}
                                     }
                                 }
                             }
@@ -227,42 +286,14 @@ fun engine(ctx:Context,file:File,receive:(String,JSONObject)->Unit):WebView = We
                 }
             }
         }
-    }
-}
-@Composable fun Controls(config:JSONObject,update:(JSONObject)->Unit) {
-    fun change(k:String,v:Any)=update(settings(JSONObject(config.toString()).put(k,v)))
-    Column(Modifier.verticalScroll(rememberScrollState())) {
-        @Composable fun step(label:String,key:String,inc:Int,display:List<String>?=null) {
-            val value=config.getInt(key)
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                Text(label,Modifier.weight(1f))
-                TextButton({change(key,if(key=="height" && value<=11) 0 else value-inc)}){Text("−",fontSize=20.sp)}
-                Text(display?.get(value) ?: when(key) {
-                    "height","space" -> if(value==0)"原书" else "%.1f".format(value/10.0)
-                    "light" -> if(value<0)"系统" else "$value%"
-                    else -> value.toString()
-                })
-                TextButton({change(key,if(key=="height" && value==0) 11 else value+inc)}){Text("＋",fontSize=20.sp)}
+        removal?.let {target->
+            Surface(Modifier.fillMaxWidth().align(Alignment.BottomCenter).border(1.dp,MaterialTheme.colorScheme.outline)) {
+                Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Text(if(target.optBoolean("highlight"))"移除这条划线？" else "移除此书签？",Modifier.weight(1f))
+                    TextButton({removal=null}){Text("取消")}
+                    TextButton({changeMarks(marks.objects().filterNot{it===target});removal=null}){Text("移除")}
+                }
             }
         }
-        @Composable fun toggle(label:String,key:String) {
-            val value=config.getBoolean(key)
-            Row(Modifier.fillMaxWidth().clickable { change(key,!value) }.padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
-                Text(label,Modifier.weight(1f));Text(if(value)"开启" else "关闭",Modifier.padding(8.dp),color=MaterialTheme.colorScheme.primary)
-            }
-        }
-        DeviceControls()
-        step("字号","size",1)
-        if(!config.getBoolean("ink")) {step("纸张","tone",1,listOf("素白","暖纸","夜间"));toggle("连续滚动","scroll")}
-        step("字体","font",1,listOf("原书","衬线","黑体","等宽"))
-        toggle("加粗","bold")
-        step("行高","height",1)
-        step("段距","space",1)
-        step("边距","edge",4)
-        toggle("竖排","vertical")
-        step("亮度","light",5)
-        step("两侧触区 %","zone",5)
-        toggle("交换左右点击","reverse")
-        toggle("阅读时用音量键和翻页键","keys")
     }
 }

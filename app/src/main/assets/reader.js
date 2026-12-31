@@ -22,6 +22,7 @@ const view = document.createElement('foliate-view')
 document.body.append(view)
 let prefs, marks, ready = false, moved = false, selection, restoredPercent = null
 let previousSection = null
+let stableCfi="", generation=0
 let lastCfi = '', lastSave = '', reflow
 const scrolling = () => prefs.scroll && !prefs.ink
 const signal = () => { if (ready) { moved = true; restoredPercent = null } }
@@ -49,7 +50,7 @@ function paint() {
             ${vertical ? 'writing-mode:vertical-rl!important;' : ''} }
         body,p,li,blockquote { ${family ? 'font-family:'+family+'!important;' : ''}
             ${bold ? 'font-weight:700!important;' : ''}
-            ${height ? 'line-height:'+Math.max(1.1,height/10)+'!important;' : ''} }
+            ${height>10 ? 'line-height:'+Math.max(1.1,height/10)+'!important;' : ''} }
         ${space ? 'p { margin-block-end:'+space/10+'em!important; }' : ''}
         ${ink || tone===2 ? 'p,span,div,a,h1,h2,h3,rt {color:inherit!important;background-color:transparent!important;}' : ''}
         rt {font-size:0.55em}
@@ -109,7 +110,9 @@ function gestures(doc,index) {
     doc.addEventListener('selectionchange',()=>{
         const s=doc.getSelection()
         if(!s?.isCollapsed && s.rangeCount && s.toString().trim()) {
-            selection={name:s.toString().slice(0,100),href:view.getCFI(index,s.getRangeAt(0)),highlight:true}
+            const rect=s.getRangeAt(0).getBoundingClientRect()
+            const fy=doc.defaultView.frameElement.getBoundingClientRect().top
+            selection={top:(fy+rect.top)/innerHeight,bottom:(fy+rect.bottom)/innerHeight,name:s.toString().slice(0,100),href:view.getCFI(index,s.getRangeAt(0)),highlight:true}
             send('selection',selection)
         } else send('selection',null)
     })
@@ -128,8 +131,8 @@ view.addEventListener('relocate',({detail:d})=>{
     const page=scrolling()?'':r.pages>2 ? r.page+' / '+(r.pages-2) : ''
     const name=d.tocItem?.label || '第 '+((d.section?.current??0)+1)+' 章'
     lastCfi=d.cfi
-    const save=ready && moved && !!d.cfi && d.cfi!==lastSave
-    if(save) lastSave=d.cfi
+    const save=ready && !reflow && moved && !!d.cfi && d.cfi!==lastSave
+    if(save) stableCfi=lastSave=d.cfi
     const signature=[innerWidth,innerHeight,prefs.size,prefs.edge,prefs.space,prefs.height,prefs.font,prefs.bold,prefs.vertical].join('/')
     const section=d.section?.current ?? null
     const chapterChanged=previousSection!=null && section!==previousSection
@@ -172,7 +175,7 @@ async function start({config,location,bookmarks}) {
         if(count===r.pages-2 && target>0 && target<=count && Math.abs(target-r.page)<=2 && target!==r.page)
             await r.scrollToAnchor((target-1)/Math.max(1,count-1))
     }
-    lastSave=lastCfi
+    stableCfi=lastSave=lastCfi
     ready=true
     send('ready',true)
 }
@@ -180,13 +183,26 @@ async function command(type,arg) {
     if(type==='start') return start(arg)
     if(!ready) return
     if(type==='config') {
-        const anchor=reflow?.anchor || lastCfi
+        if(JSON.stringify(prefs)===JSON.stringify(arg))return
+        const anchor=stableCfi || lastCfi
         moved=false
+        const current=++generation
         clearTimeout(reflow?.timer)
+        reflow={anchor}
         prefs=arg
         for(const {doc} of view.renderer.getContents()) keyFocus(doc)
         paint()
-        reflow={anchor,timer:setTimeout(async()=>{if(anchor) await view.goTo(anchor);reflow=null},120)}
+        reflow.timer=setTimeout(async()=>{
+            if(current!==generation)return
+            try { if(anchor)await view.goTo(anchor) }
+            finally { if(current===generation){reflow=null;moved=false} }
+        },85)
+        return
+    }
+    if(reflow && ['turn','jump','fraction'].includes(type)) {
+        clearTimeout(reflow.timer)
+        generation++
+        reflow=null
     }
     if(type==='turn') await turn(arg)
     if(type==='jump') {signal();await view.goTo(arg)}
