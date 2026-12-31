@@ -26,6 +26,9 @@ let previousSection = null, lastSection = 0, chapters = []
 let stableCfi = "", generation = 0, turnChain = Promise.resolve()
 // Non-turn navigation and reflows invalidate a turn that was already in flight.
 let navVersion = 0, navigationBusy = 0
+// A non-user layout relocation invalidates in-flight page turns, and the
+// logical startup location is reconciled after delayed layout settles.
+let layoutEpoch = 0, startupTarget = null, startupToken = 0
 let lastTurnChapter = false, lastTurnPicture = false
 let lastCfi = '', lastSave = '', moveStartCfi = '', reflow
 // Use a separate CSS family for each actual file. Replacing a single face under the
@@ -77,8 +80,10 @@ const WEIGHTS = [400, 500, 600, 700]
 // Blocked turns, boundary no-ops, selection locks and reflows never emit turned.
 const performTurn = async forward => {
     if (annotations.locked()) return false
+    invalidateStartupTarget()
     const before = lastCfi
     const version = navVersion
+    const epoch = layoutEpoch
     const currentGeneration = generation
     const wasReflow = !!reflow
     const wasScrolling = scrolling()
@@ -87,7 +92,8 @@ const performTurn = async forward => {
     await afterLayout()
     const after = lastCfi
     const changed = !wasScrolling && !scrolling() && !wasReflow && !reflow &&
-        generation === currentGeneration && version === navVersion && navigationBusy === 0 &&
+        generation === currentGeneration && version === navVersion && epoch === layoutEpoch &&
+        navigationBusy === 0 &&
         !annotations.locked() && !!after && !!before && after !== before
     if (changed) {
         send('turned', { changed: true, forward, cfi: after, chapterChanged: lastTurnChapter, picture: lastTurnPicture })
@@ -103,6 +109,39 @@ const turn = forward => {
     }
     turnChain = turnChain.then(run, run)
     return turnChain
+}
+function invalidateStartupTarget() {
+    startupTarget = null
+    startupToken++
+}
+function startupTargetValid(target) {
+    return startupTarget === target && ready && !scrolling() && !view.isFixedLayout &&
+        !!target.cfi && !!view.renderer &&
+        target.generation === generation && target.navVersion === navVersion
+}
+function scheduleStartupReconcile() {
+    const target = startupTarget
+    if (!target || target.busy || target.attempts >= 2 || !startupTargetValid(target)) return
+    if (view.renderer.page === target.page) return
+    const token = ++startupToken
+    requestAnimationFrame(() => requestAnimationFrame(async () => {
+        if (token !== startupToken || !startupTargetValid(target)) return
+        if (target.busy || target.attempts >= 2 || view.renderer.page === target.page) return
+        target.busy = true
+        target.attempts++
+        try {
+            // Re-anchor the logical startup target once the delayed layout has
+            // stabilized; never force page numbers from stale geometry.
+            await view.goTo(target.cfi)
+            await afterLayout()
+        } catch (error) {
+            console.warn('SiwuStartup reconcile', error)
+        } finally {
+            target.busy = false
+        }
+        if (!startupTargetValid(target)) return
+        if (view.renderer.page !== target.page) scheduleStartupReconcile()
+    }))
 }
 function renderSignature(value) {
     return ['font', 'fontId', 'fontUrl', 'size', 'edge', 'topMargin', 'bottomMargin', 'space', 'height', 'bold', 'weight', 'vertical', 'scroll']
@@ -268,22 +307,35 @@ view.addEventListener('load', e => {
 view.addEventListener('external-link', e => e.preventDefault())
 view.addEventListener('relocate', ({ detail: d }) => {
     const r = view.renderer
-    // Re-render/re-anchor and selection relocations are not user page turns.
-    if (d.reason === 'anchor' || d.reason === 'selection') return
+    // Re-render/re-anchor and selection relocations are not user page turns,
+    // but they still move the visible location and must update it without saving.
+    const passive = d.reason === 'anchor' || d.reason === 'selection'
+    // Only a relocation that actually changes the visible location can
+    // invalidate an in-flight turn; same-location re-anchors are normal load work.
+    if (d.reason === 'anchor' && d.cfi !== lastCfi) layoutEpoch++
+    if (passive) {
+        moved = false
+        moveStartCfi = ''
+    }
     const fixed = view.isFixedLayout === true
     const paginated = !scrolling() && !fixed
     const textPages = paginated && r.pages > 2 ? r.pages - 2 : 0
     const onRealPage = fixed || scrolling() ||
         (textPages > 0 && r.page >= 1 && r.page <= textPages && !!d.range)
-    if (!onRealPage) return
-    const pos = { cfi: d.cfi, href: d.pageItem?.href ?? d.tocItem?.href ?? '', percentage: restoredPercent ?? Math.max(0, Math.min(100, 100 * (d.fraction ?? 0))) }
+    if (!onRealPage) {
+        if (passive && ready) scheduleStartupReconcile()
+        return
+    }
+    const actualPercent = Math.max(0, Math.min(100, 100 * (d.fraction ?? 0)))
+    const pos = { cfi: d.cfi, href: d.pageItem?.href ?? d.tocItem?.href ?? '', percentage: passive ? actualPercent : (restoredPercent ?? actualPercent) }
 
     const page = paginated && textPages > 0 ? r.page + ' / ' + textPages : ''
     const name = d.tocItem?.label || '第 ' + ((d.section?.current ?? 0) + 1) + ' 章'
     const samePageTurn = !!moveStartCfi && d.cfi === moveStartCfi
     lastCfi = d.cfi
-    const save = ready && !reflow && !annotations.locked() && moved && !!d.cfi && d.cfi !== lastSave && onRealPage && !samePageTurn
+    const save = !passive && ready && !reflow && !annotations.locked() && moved && !!d.cfi && d.cfi !== lastSave && onRealPage && !samePageTurn
     if (save) stableCfi = lastSave = d.cfi
+    else if (passive) stableCfi = d.cfi
     const signature = layoutSignature()
     const section = d.section?.current ?? lastSection ?? 0
     lastSection = section
@@ -300,9 +352,15 @@ view.addEventListener('relocate', ({ detail: d }) => {
                 rect.bottom + frame.top > 0 && rect.top + frame.top < innerHeight
         })
     })
-    lastTurnChapter = chapterChanged
-    lastTurnPicture = picture
+    if (!passive) {
+        lastTurnChapter = chapterChanged
+        lastTurnPicture = picture
+    }
     send('place', { ...pos, page, name, save, signature, section, chapterChanged, picture, hasPrev, hasNext })
+    if (passive) {
+        if (ready) scheduleStartupReconcile()
+        return
+    }
     if (save && !scrolling()) moved = false
 })
 window.addEventListener("error", e => console.error(e.message, e.error?.stack))
@@ -345,6 +403,12 @@ async function start({ config, location, bookmarks, session }) {
     }
     stableCfi = lastSave = lastCfi
     ready = true
+    startupToken++
+    startupTarget = {
+        generation, navVersion, epoch: layoutEpoch,
+        cfi: lastCfi || (location.cfi?.startsWith('epubcfi(') ? location.cfi : ''),
+        page: view.renderer?.page ?? 0, attempts: 0, busy: false,
+    }
     send('ready', true)
 }
 function cancelReflow() {

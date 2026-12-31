@@ -465,6 +465,44 @@ def run_color_checks(page):
     }
 
 
+def run_cancellation_checks(page):
+    """A cancelled animated boundary turn must not cross chapters or keep the lock."""
+    open_page(page, dict(CFG, turnAnim=2))
+    page.evaluate("msgs.length=0; __posted.length=0")
+    cancelled = page.evaluate("""async () => {
+      const v=document.querySelector('foliate-view'), r=v.renderer;
+      const before={section:r.getContents()[0]?.index, page:r.page};
+      const pending=window.reader('turn', true);
+      await new Promise(resolve=>setTimeout(resolve, 40));
+      r.render();
+      const value=await pending;
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      return {
+        before, value,
+        after:{section:r.getContents()[0]?.index, page:r.page},
+        turned:msgs.filter(m=>m.type==='turned'&&m.value.changed).length,
+        savedPlaces:msgs.filter(m=>m.type==='place'&&m.value.save).length,
+      };
+    }""")
+    assert cancelled["before"]["section"] == 0, cancelled
+    assert cancelled["after"]["section"] == 0, cancelled
+    assert cancelled["turned"] == 0, cancelled
+    assert cancelled["savedPlaces"] == 0, cancelled
+    # The lock must be released: the next animated boundary turn crosses normally.
+    next_turn = page.evaluate("""async () => {
+      const v=document.querySelector('foliate-view'), r=v.renderer;
+      const value=await window.reader('turn', true);
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      return {
+        value, section:r.getContents()[0]?.index,
+        turned:msgs.filter(m=>m.type==='turned'&&m.value.changed).length,
+      };
+    }""")
+    assert next_turn["section"] == 1, next_turn
+    assert next_turn["turned"] == 1, next_turn
+    return {"cancelled_at_boundary": cancelled, "next_boundary_turn": next_turn}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--label", default="run")
@@ -478,6 +516,7 @@ def main():
         page_errors = []
         page.on("pageerror", lambda e: page_errors.append(str(e)))
         colors = run_color_checks(page)
+        cancellation = run_cancellation_checks(page)
         for name, config in SCENARIOS:
             if args.scenario and name not in args.scenario:
                 continue
@@ -502,7 +541,8 @@ def main():
     result = {
         "label": args.label, "fixture": "synthetic c0/c1 single-page chapters, c2 600 paragraphs",
         "viewport": "360x578", "refresh_note": "idle rAF median measured per scenario; dropped = round(interval/refresh)-1",
-        "colors": colors, "page_errors": page_errors, "reports": reports,
+        "colors": colors, "cancellation": cancellation,
+        "page_errors": page_errors, "reports": reports,
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")

@@ -455,6 +455,104 @@ def eink_checks(page):
     assert turned_count()==2
     print('eink color preservation, explicit monochrome, animation reduction and completed-turn accounting passed')
 
+
+def anchor_checks(page):
+    page.set_viewport_size(dict(width=360,height=578))
+    def turned_count():
+        return page.evaluate("msgs.filter(m=>m.type==='turned'&&m.value.changed).length")
+    def saved_places():
+        return page.evaluate("msgs.filter(m=>m.type==='place'&&m.value.save)")
+    def last_place():
+        return page.evaluate("msgs.filter(m=>m.type==='place').at(-1)?.value")
+
+    start(page)
+    for _ in range(2):
+        command(page,'turn',True)
+        page.wait_for_timeout(180)
+    opened=page.evaluate("""() => {
+        const v=document.querySelector('foliate-view'), r=v.renderer;
+        const saved=msgs.filter(m=>m.type==='place'&&m.value.save);
+        return {page:r.page, place:saved.at(-1)?.value};
+    }""")
+    assert opened['page']>=3 and opened['place'] and opened['place']['save'], opened
+    target_page=opened['page']
+    target_cfi=opened['place']['cfi']
+    target_label=opened['place']['page']
+    location={k:opened['place'][k] for k in ('cfi','href','percentage','page','signature')}
+
+    # Reopening restores the same visible page, CFI and footer without a save.
+    start(page,location=location)
+    reopened=page.evaluate("""() => {
+        const v=document.querySelector('foliate-view'), r=v.renderer;
+        const last=msgs.filter(m=>m.type==='place').at(-1)?.value;
+        return {page:r.page, last, live:v.lastLocation?.cfi, turned:msgs.filter(m=>m.type==='turned').length};
+    }""")
+    assert reopened['page']==target_page, reopened
+    assert reopened['last'] and not reopened['last']['save'], reopened
+    assert reopened['last']['cfi']==target_cfi==reopened['live'], reopened
+    assert reopened['last']['page']==target_label, reopened
+    assert reopened['turned']==0, reopened
+
+    # A delayed layout anchor relocation moves the visible page and reports it
+    # without committing. The startup target is then re-anchored after settling.
+    marker=message_count(page)
+    page.evaluate("async () => { const r=document.querySelector('foliate-view').renderer; await r.scrollToAnchor(0); r.render(); }")
+    until(page,
+          "document.querySelector('foliate-view').renderer.page === %d && "
+          "msgs.at(-1)?.type==='place' && msgs.at(-1).value.cfi === %s" % (target_page,json.dumps(target_cfi)),
+          timeout=4000)
+    page.wait_for_timeout(100)
+    recent=page.evaluate("n => msgs.slice(n)",marker)
+    places=[m['value'] for m in recent if m['type']=='place']
+    assert any(not p['save'] and p['page'].startswith('1 / ') for p in places), places
+    assert not any(m['type']=='turned' for m in recent), recent
+    assert not any(p['save'] for p in places), places
+    final=last_place()
+    assert final['save'] is False and final['cfi']==target_cfi and final['page']==target_label, final
+    assert page.evaluate("document.querySelector('foliate-view').renderer.page")==target_page
+    print('startup target reconciled after delayed anchor relocation; passive place saves=0')
+
+    # Turns still work from the reconciled page and become normal user commits.
+    marker=message_count(page)
+    before_saves=len(saved_places())
+    command(page,'turn',True)
+    until(page,f"document.querySelector('foliate-view').renderer.page === {target_page+1}",timeout=3000)
+    page.wait_for_timeout(80)
+    assert turned_count()==1, page.evaluate("msgs.slice(-5)")
+    assert len(saved_places())==before_saves+1, saved_places()
+    committed=last_place()
+    assert committed['save'] and committed['cfi']==page.evaluate("document.querySelector('foliate-view').lastLocation?.cfi"), committed
+    print('turn after startup reconciliation committed exactly once')
+
+    # After user navigation invalidates the startup target, re-anchor/selection
+    # relocations still update visible page/CFI/footer without saving or turning.
+    marker=message_count(page)
+    saves_before=len(saved_places())
+    turns_before=turned_count()
+    page.evaluate("""async () => {
+        const r=document.querySelector('foliate-view').renderer;
+        await r.scrollToAnchor(0.5);
+        r.render();
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        await r.scrollToAnchor(0.25,true);
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    }""")
+    page.wait_for_timeout(120)
+    recent=page.evaluate("n => msgs.slice(n)",marker)
+    visible=page.evaluate("""() => {
+        const v=document.querySelector('foliate-view'), r=v.renderer;
+        const last=msgs.filter(m=>m.type==='place').at(-1)?.value;
+        return {page:r.page, pages:r.pages-2, live:v.lastLocation?.cfi, last};
+    }""")
+    assert not any(m['type']=='turned' for m in recent), recent
+    assert not any(m['type']=='place' and m['value']['save'] for m in recent), recent
+    assert len(saved_places())==saves_before and turned_count()==turns_before
+    assert visible['last'] and visible['last']['save'] is False, visible
+    assert visible['last']['cfi']==visible['live'], visible
+    assert visible['last']['page']==f"{visible['page']} / {visible['pages']}", visible
+    print('anchor and selection relocations update visible page/CFI/footer with no save or turn')
+
+
 if __name__=='__main__':
     with sync_playwright() as pw:
         browser=pw.chromium.launch(channel=os.environ.get("QUILLLEAF_BROWSER_CHANNEL", "chrome"),headless=True,args=["--disable-background-networking"])
@@ -470,6 +568,7 @@ if __name__=='__main__':
         else:
             run(page)
             eink_checks(page)
+            anchor_checks(page)
         assert external_network==[], external_network
         print('external network requests: 0; blocked attempts:', len(external_attempts))
         browser.close()

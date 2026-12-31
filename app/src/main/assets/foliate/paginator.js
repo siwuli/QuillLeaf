@@ -429,6 +429,7 @@ export class Paginator extends HTMLElement {
     #justAnchored = false
     #locked = false // while true, prevent any further navigation
     #animation = null
+    #layoutEpoch = 0 // invalidates a turn whose animation/layout was superseded
     #styles
     #styleMap = new WeakMap()
     #mediaQuery = matchMedia('(prefers-color-scheme: dark)')
@@ -744,6 +745,7 @@ export class Paginator extends HTMLElement {
         return { height, width, margin, gap, columnWidth }
     }
     render() {
+        this.#layoutEpoch++
         this.#cancelScrollAnimation()
         if (!this.#view) return
         const direction = this.#view.refreshDirection?.()
@@ -810,7 +812,8 @@ export class Paginator extends HTMLElement {
             Math.max(min, Math.min(max, (start + end) / 2
                 + (isNaN(d) ? 0 : d))) / size)
 
-        this.#scrollToPage(page, 'snap').then(() => {
+        this.#scrollToPage(page, 'snap').then(committed => {
+            if (!committed) return
             const dir = page <= 0 ? -1 : page >= pages - 1 ? 1 : null
             if (dir) return this.#goTo({
                 index: this.#adjacentIndex(dir),
@@ -890,6 +893,7 @@ export class Paginator extends HTMLElement {
         if (!this.#animation) return
         this.#animation.cancel()
         this.#animation = null
+        this.#layoutEpoch++
         if (this.#view?.element) this.#view.element.style.transform = ''
     }
     #startScrollAnimation(from, to, duration) {
@@ -913,7 +917,7 @@ export class Paginator extends HTMLElement {
         if (element[scrollProp] === offset) {
             this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
             this.#afterScroll(reason)
-            return
+            return true
         }
         // FIXME: vertical-rl only, not -lr
         if (this.scrolled && this.#vertical) offset = -offset
@@ -921,8 +925,15 @@ export class Paginator extends HTMLElement {
             const duration = Number(this.getAttribute('turn-duration') ?? 300)
             const animation = this.#startScrollAnimation(element[scrollProp], offset, duration)
             if (animation) {
-                await animation.finished.catch(() => {})
-                if (animation !== this.#animation) return
+                let finished = true
+                await animation.finished.catch(() => { finished = false })
+                if (!finished || animation !== this.#animation) {
+                    if (this.#animation === animation) {
+                        this.#animation = null
+                        if (this.#view?.element) this.#view.element.style.transform = ''
+                    }
+                    return false
+                }
                 this.#animation = null
                 // Commit the real scroll position and release the compositor
                 // transform in one task so the final visual frame does not jump.
@@ -931,13 +942,14 @@ export class Paginator extends HTMLElement {
                 if (this.#view?.element) this.#view.element.style.transform = ''
                 this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
                 this.#afterScroll(reason)
-                return
+                return true
             }
         }
         element[scrollProp] = offset
         if (this.#view?.element) this.#view.element.style.transform = ''
         this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
         this.#afterScroll(reason)
+        return true
     }
     async #scrollToPage(page, reason, smooth) {
         const offset = this.size * (this.#rtl ? -page : page)
@@ -1053,27 +1065,33 @@ export class Paginator extends HTMLElement {
         if (this.#canGoToIndex(resolved.index)) return this.#goTo(resolved)
     }
     #scrollPrev(distance) {
-        if (!this.#view) return true
+        if (!this.#view) return Promise.resolve({ shouldGo: true, cancelled: false })
         if (this.scrolled) {
             if (this.start > 0) return this.#scrollTo(
                 Math.max(0, this.start - (distance ?? this.size)), null, true)
-            return true
+                .then(committed => ({ shouldGo: false, cancelled: !committed }))
+            return Promise.resolve({ shouldGo: true, cancelled: false })
         }
-        if (this.atStart) return
+        if (this.atStart) return Promise.resolve({ shouldGo: false, cancelled: false })
         const page = this.page - 1
-        return this.#scrollToPage(page, 'page', true).then(() => page <= 0)
+        return this.#scrollToPage(page, 'page', true).then(committed => ({
+            shouldGo: committed && page <= 0, cancelled: !committed,
+        }))
     }
     #scrollNext(distance) {
-        if (!this.#view) return true
+        if (!this.#view) return Promise.resolve({ shouldGo: true, cancelled: false })
         if (this.scrolled) {
             if (this.viewSize - this.end > 2) return this.#scrollTo(
                 Math.min(this.viewSize, distance ? this.start + distance : this.end), null, true)
-            return true
+                .then(committed => ({ shouldGo: false, cancelled: !committed }))
+            return Promise.resolve({ shouldGo: true, cancelled: false })
         }
-        if (this.atEnd) return
+        if (this.atEnd) return Promise.resolve({ shouldGo: false, cancelled: false })
         const page = this.page + 1
         const pages = this.pages
-        return this.#scrollToPage(page, 'page', true).then(() => page >= pages - 1)
+        return this.#scrollToPage(page, 'page', true).then(committed => ({
+            shouldGo: committed && page >= pages - 1, cancelled: !committed,
+        }))
     }
     get atStart() {
         return this.#adjacentIndex(-1) == null && this.page <= 1
@@ -1086,15 +1104,23 @@ export class Paginator extends HTMLElement {
             if (this.sections[index]?.linear !== 'no') return index
     }
     async #turnPage(dir, distance) {
-        if (this.#locked) return
+        if (this.#locked) return false
         this.#locked = true
-        const prev = dir === -1
-        const shouldGo = await (prev ? this.#scrollPrev(distance) : this.#scrollNext(distance))
-        if (shouldGo) await this.#goTo({
-            index: this.#adjacentIndex(dir),
-            anchor: prev ? () => 1 : () => 0,
-        })
-        this.#locked = false
+        try {
+            const prev = dir === -1
+            const epoch = this.#layoutEpoch
+            const result = await (prev ? this.#scrollPrev(distance) : this.#scrollNext(distance))
+            if (!result || result.cancelled) return false
+            // A render or another scroll may have superseded this animation.
+            // Never cross a chapter boundary from a cancelled/stale turn.
+            if (result.shouldGo && this.#layoutEpoch === epoch) await this.#goTo({
+                index: this.#adjacentIndex(dir),
+                anchor: prev ? () => 1 : () => 0,
+            })
+            return true
+        } finally {
+            this.#locked = false
+        }
     }
     prev(distance) {
         return this.#turnPage(-1, distance)
