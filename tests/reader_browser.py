@@ -9,6 +9,8 @@ assets = Path("app/src/main/assets").resolve()
 out = Path("build/core-qa")
 out.mkdir(exist_ok=True, parents=True)
 origin = "https://reader.invalid/"
+external_attempts = []
+external_network = []
 # Include the original CJK / ruby / note fixture and a separate continuous prose chapter.
 buf = io.BytesIO()
 with zipfile.ZipFile(io.BytesIO(data)) as src, zipfile.ZipFile(buf, 'w') as dst:
@@ -18,11 +20,19 @@ with zipfile.ZipFile(io.BytesIO(data)) as src, zipfile.ZipFile(buf, 'w') as dst:
             text = content.decode()
             body = '<p>' + ('风吹过海岸，听见远处传来的汽笛声。天空微亮，沿着石阶走向码头。' * 160) + '</p>'
             content = text[:text.index('<p>1')] + body + text[text.index('<aside'):]
+        if key == 'c2.xhtml':
+            text = content.decode()
+            probe = ('<link rel="stylesheet" href="https://evil.invalid/probe.css"/>'
+                     '<img src="https://evil.invalid/probe.png" alt="" style="display:none"/>'
+                     '<script>window.top.__externalScript = true</script>')
+            content = text.replace('</body>', probe + '</body>').encode()
         dst.writestr(key, content)
 
 def route(r):
     url = r.request.url
-    if not url.startswith(origin): return r.abort()
+    if not url.startswith(origin):
+        external_network.append(url)
+        return r.abort()
     key = urlparse(url).path.lstrip('/')
     if key == 'book.epub': return r.fulfill(body=buf.getvalue(),content_type='application/epub+zip')
     file = (assets/key).resolve()
@@ -46,11 +56,18 @@ def start(page, config=cfg, location=None, marks=None):
 def command(page,key,arg):
     page.evaluate("([k,v])=>reader(k,v)",[key,arg])
 
+def message_count(page):
+    return page.evaluate("msgs.length")
+
+def no_place_save_since(page,start):
+    assert not page.evaluate("n => msgs.slice(n).some(m=>m.type==='place'&&m.value.save)",start)
+
 def measure(page):
     return page.evaluate("""() => {
     const view=document.querySelector('foliate-view'), r=view.renderer
     const {doc}=r.getContents()[0], frame=doc.defaultView.frameElement.getBoundingClientRect()
     const range=doc.createRange(), rects=[]
+    const clipped=[]
     const walk=doc.createTreeWalker(doc.body,NodeFilter.SHOW_TEXT)
     for(let n; (n=walk.nextNode());) {
         if (!n.data.trim()) continue
@@ -59,11 +76,17 @@ def measure(page):
             let x=frame.x+t.x,y=frame.y+t.y
             if(x+t.width>2 && x<innerWidth-2 && y+t.height>2 && y<innerHeight-2)
                 rects.push([x,y,x+t.width,y+t.height])
+            if(x+t.width>1 && x<innerWidth-1 &&
+                ((y < -0.75 && y+t.height > 0.75) || (y < innerHeight && y+t.height > innerHeight+0.75)))
+                clipped.push([Math.round(x),Math.round(y),Math.round(t.width),Math.round(t.height)])
         }
     }
     const min=i=>Math.min(...rects.map(t=>t[i])),max=i=>Math.max(...rects.map(t=>t[i]))
+    const paragraph=[...doc.querySelectorAll('p')].find(p=>p.getClientRects().length && p.textContent.trim())
+    const lineHeight=paragraph?parseFloat(getComputedStyle(paragraph).lineHeight):0
     return {width:innerWidth,height:innerHeight,page:r.page,total:r.pages-2,
-            left:min(0),right:innerWidth-max(2),top:min(1),bottom:innerHeight-max(3),lines:rects.length}
+            left:min(0),right:innerWidth-max(2),top:min(1),bottom:innerHeight-max(3),lines:rects.length,
+            lineHeight,clipped}
     }""")
 
 def run(page):
@@ -81,7 +104,10 @@ def run(page):
             m=measure(page)
             print(m,flush=True)
             assert m['page']==first+i and m['total']>m['page']
-            assert 18<=m['left']<=22 and 0<=m['top']<=16 and 0<=m['bottom']<53
+            assert 18<=m['left']<=22 and 18<=m['right']<=22, m
+            assert 0<=m['top']<=16 and 0<m['top']<=m['lineHeight'], m
+            assert 0<=m['bottom']<=m['lineHeight']+0.75, m
+            assert m['clipped']==[], m
             report.append(m)
             page.screenshot(path=out/f"{w}-p{first+i}.png")
     page.set_viewport_size(dict(width=360,height=578))
@@ -132,17 +158,24 @@ def exercise(page):
         msgs.length=0
     }""")
     for i in range(20):
-        page.evaluate("pick()")
+        page_before = page.evaluate("document.querySelector('foliate-view').renderer.page")
+        length = 110 + (i % 5) * 11
+        entry = message_count(page)
+        page.evaluate("n => pick(n)", length)
         until(page,"msgs.at(-1)?.value?.phase==='selection'",timeout=1800)
         val=page.evaluate("msgs.at(-1).value")
-        assert len(val['text'])==120 and val['href'].startswith("epubcfi(")
+        assert len(val['text'])==length and val['href'].startswith("epubcfi(")
         command(page,'clearSelection',True)
         assert page.evaluate("!document.querySelector('foliate-view').renderer.getContents()[0].doc.getSelection().toString()")
+        assert page.evaluate("document.querySelector('foliate-view').renderer.page")==page_before
+        no_place_save_since(page,entry)
+    assert page.evaluate("msgs.at(-1)?.value?.phase==='idle'")
     mark=dict(id='fixture-highlight',highlight=True,href=val['href'],style='highlight',color=1)
     command(page,'marks',[mark])
     until(page,"overlayCount()===1",timeout=1800)
     page.mouse.click(*page.evaluate("hit()"))
     assert page.evaluate("msgs.at(-1).value.phase==='annotation' && msgs.at(-1).value.ids[0]==='fixture-highlight'"), page.evaluate('msgs.slice(-2)')
+    assert page.evaluate("document.querySelector('foliate-view').renderer.page")==page_before
     page.screenshot(path=out/'marked.png')
     command(page,'clearSelection',True)
     mark.update(style='underline',color=2)
@@ -150,21 +183,28 @@ def exercise(page):
     assert page.evaluate("overlayCount()===1")
     page.mouse.click(*page.evaluate("hit()"))
     assert page.evaluate("msgs.at(-1).value.phase===\u0027annotation\u0027")
+    assert page.evaluate("document.querySelector('foliate-view').renderer.page")==page_before
     page.screenshot(path=out/'underline.png')
     command(page,'clearSelection',True)
     command(page,'marks',[])
     assert page.evaluate("overlayCount()===0")
+    assert page.evaluate("document.querySelector('foliate-view').renderer.page")==page_before
     assert page.evaluate("!msgs.some(m=>m.type==='bar'||(m.type==='place'&&m.value.save))")
     command(page,'marks',[mark])
     assert page.evaluate("overlayCount()===1")
     command(page,'config',dict(cfg,size=22))
     page.wait_for_timeout(600)
     assert page.evaluate("overlayCount()===1 && !msgs.some(m=>m.type==='place'&&m.value.save)")
+    assert len(val['text']) in page.evaluate("""href => {
+        const v=document.querySelector('foliate-view')
+        return v.renderer.getContents().map(c=>v.resolveNavigation(href).anchor(c.doc)?.toString().length ?? -1)
+    }""", val['href'])
     start(page,marks=[mark])
     until(page,"document.querySelector('foliate-view').renderer.getContents()[0].overlayer.element.children.length===1",timeout=2000)
     # A range crossing the visible page must retain both off-screen ends.
     command(page,'turn',True)
     page.wait_for_timeout(420)
+    entry = message_count(page)
     page.evaluate("""() => {
         const {doc}=document.querySelector("foliate-view").renderer.getContents()[0]
         const n=[...doc.querySelectorAll("p")].find(p=>p.textContent.length>1000).firstChild
@@ -177,6 +217,7 @@ def exercise(page):
     command(page,'clearSelection',True)
     command(page,'marks',[dict(mark,href=val['href'])])
     page.wait_for_timeout(80)
+    no_place_save_since(page,entry)
     assert page.evaluate("""() => {
         const v=document.querySelector('foliate-view')
         const {doc}=v.renderer.getContents()[0]
@@ -184,6 +225,7 @@ def exercise(page):
     }""")
     command(page,'jump','c2.xhtml')
     page.wait_for_timeout(500)
+    entry = message_count(page)
     page.evaluate("""() => {
         const {doc}=document.querySelector("foliate-view").renderer.getContents()[0]
         const ps=doc.querySelectorAll("p"),s=doc.getSelection(),r=doc.createRange()
@@ -193,12 +235,15 @@ def exercise(page):
     until(page,"msgs.at(-1)?.value?.phase==='selection'",1800)
     val=page.evaluate("msgs.at(-1).value")
     assert '天色将明' in val['text'] and '小镇' in val['text']
+    assert not page.evaluate("window.__externalScript === true")
     command(page,'clearSelection',True)
     command(page,'marks',[dict(mark,href=val['href'])])
     page.wait_for_timeout(100)
     page.screenshot(path=out/'paragraphs.png')
+    no_place_save_since(page,entry)
     command(page,'jump','c1.xhtml')
     page.wait_for_timeout(550)
+    entry = message_count(page)
     page.evaluate("""() => {
         const {doc}=document.querySelector("foliate-view").renderer.getContents()[0]
         const n=doc.querySelector('h1').firstChild,s=doc.getSelection(),r=doc.createRange()
@@ -216,8 +261,29 @@ def exercise(page):
         const r=overlayer.element.querySelector('rect').getBoundingClientRect()
         return r.height>r.width
     }""")
+    no_place_save_since(page,entry)
+    entry = message_count(page)
+    page.evaluate("""() => {
+        const {doc}=document.querySelector("foliate-view").renderer.getContents()[0]
+        const n=doc.querySelector('ruby').firstChild,s=doc.getSelection(),r=doc.createRange()
+        r.setStart(n,0);r.setEnd(n,2);s.removeAllRanges();s.addRange(r)
+    }""")
+    until(page,"msgs.at(-1)?.value?.phase==='selection'",1800)
+    val=page.evaluate("msgs.at(-1).value")
+    assert val['vertical'] and len(val['text'])==2
+    command(page,'clearSelection',True)
+    command(page,'marks',[dict(mark,href=val['href'])])
+    page.wait_for_timeout(120)
+    page.screenshot(path=out/'vertical-ruby-underline.png')
+    assert page.evaluate("""() => {
+        const {overlayer}=document.querySelector('foliate-view').renderer.getContents()[0]
+        const r=overlayer.element.querySelector('rect').getBoundingClientRect()
+        return r.height>r.width
+    }""")
+    no_place_save_since(page,entry)
     print('chapter-internal 700-character CFI roundtrip, cross-paragraph and vertical selection passed')
-    print('20 selections + cancel, 120 characters, hit, edit, remove, restore, resize and restart passed')
+    print('20 varied selections + cancel, hit, edit, remove, restore, reflow anchor, resize and restart passed')
+    print('vertical ruby selection/underline and untrusted EPUB resource blocking passed')
 
 if __name__=='__main__':
     with sync_playwright() as pw:
@@ -225,9 +291,13 @@ if __name__=='__main__':
         page=browser.new_page(device_scale_factor=1,service_workers='block')
         page.route('**/*',route)
         page.add_init_script("window.msgs=[];window.Siwu={post:s=>msgs.push(JSON.parse(s))}")
+        page.on('request',lambda r: external_attempts.append(r.url)
+                if not r.url.startswith(origin) and not r.url.startswith(('blob:','data:')) else None)
         page.on('pageerror',lambda e:print('error',e))
         page.on('console',lambda m:print(m.text) if m.type=='error' else None)
         import sys
         if "--annotations" in sys.argv: exercise(page)
         else: run(page)
+        assert external_network==[], external_network
+        print('external network requests: 0; blocked attempts:', len(external_attempts))
         browser.close()
