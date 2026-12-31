@@ -24,7 +24,7 @@ data class Position(val cfi:String="", val href:String="", val percent:Double=0.
         .put("epubProgress",json().apply { remove("time") })
         .put("fileProgress",JSONObject().put("bookFileId",file).put("positionData",cfi)
             .put("positionHref",href).put("progressPercent",percent))
-    fun same(other:Position) = cfi == other.cfi && kotlin.math.abs(percent-other.percent) < 0.001
+    fun same(other:Position) = cfi == other.cfi && kotlin.math.abs(percent-other.percent) <= 0.05001 // Grimmory rounds to tenths on read
     companion object {
         fun parse(j:JSONObject?, t:String?=null) = if(j==null) Position() else
             Position(j.str("cfi"),j.str("href"),j.optDouble("percentage",0.0).coerceIn(0.0,100.0),t ?: j.str("time"))

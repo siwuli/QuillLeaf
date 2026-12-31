@@ -21,6 +21,11 @@ class ModelTest {
         assertEquals(Decision.PULL,decide(base,null,local))
         assertEquals(10.0,local.payload(1,3).getJSONObject("fileProgress").getDouble("progressPercent"),0.0)
     }
+    @Test fun serverReturnsRoundedTenths() {
+        val sent=Position("epubcfi(/6/4!/4/2)","c1.xhtml",39.18391590521379)
+        assertEquals(Decision.ACK,decide(Position(),sent,sent.copy(percent=39.2)))
+        assertEquals(Decision.CONFLICT,decide(Position(),sent,sent.copy(cfi="epubcfi(/6/4!/4/4)",percent=39.2)))
+    }
     @Test fun hostBoundary() {
         listOf("http://example.org","https://u:p@example.org","https://example.org?x").forEach {
             assertTrue(runCatching { endpoint(it,false) }.isFailure)
