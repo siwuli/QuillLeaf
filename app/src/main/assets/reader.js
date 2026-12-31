@@ -1,0 +1,157 @@
+import './foliate/view.js'
+import { Overlayer } from './foliate/overlayer.js'
+
+Object.groupBy ??= (xs, fn) => {
+    const result = Object.create(null)
+    let i = 0
+    for (const x of xs) (result[fn(x, i++)] ??= []).push(x)
+    return result
+}
+const send = (type, value) => Siwu.post(JSON.stringify({ type, value }))
+const view = document.createElement('foliate-view')
+document.body.append(view)
+let prefs, marks, ready = false, moved = false, selection
+let lastCfi = '', lastSave = '', reflow
+const scrolling = () => prefs.scroll && !prefs.ink
+const signal = () => { if (ready) moved = true }
+const turn = async forward => {
+    signal()
+    return forward ? view.next() : view.prev()
+}
+function paint() {
+    const r = view.renderer
+    const { ink, tone, font, size, height, space, edge, bold, vertical } = prefs
+    const [paper, text] = ink ? ['#fff','#000'] :
+        [['#fcfbf7','#262521'],['#f2e6cd','#463924'],['#171a1b','#dcdad2']][tone]
+    document.body.style.background = paper
+    r.toggleAttribute('animated', !ink)
+    r.setAttribute('flow', scrolling() ? 'scrolled' : 'paginated')
+    r.setAttribute('margin', edge+'px')
+    r.setAttribute('gap', Math.min(22,edge*200/innerWidth)+'%')
+    r.setAttribute('max-column-count',innerWidth>=840?'2':'1')
+    const family = ['', 'serif', 'sans-serif', 'monospace'][font]
+    r.setStyles?.(`
+        :root,body { background:${paper}!important; color:${text}!important; font-size:${size}px!important;
+            ${vertical ? 'writing-mode:vertical-rl!important;' : ''} }
+        body,p,li,blockquote { ${family ? 'font-family:'+family+'!important;' : ''}
+            ${bold ? 'font-weight:700!important;' : ''}
+            ${height ? 'line-height:'+height/10+'!important;' : ''} }
+        ${space ? 'p { margin-block-end:'+space/10+'em!important; }' : ''}
+        ${ink || tone===2 ? 'p,span,div,a,h1,h2,h3,rt {color:inherit!important;background-color:transparent!important;}' : ''}
+        rt {font-size:0.55em}
+        img,svg {object-fit:contain; ${ink ? 'filter:grayscale(1);' : ''}}
+        a {text-decoration:underline}
+    `)
+}
+function toc(items,depth=0) {
+    return (items??[]).flatMap(x=>[...(x.href?[{name:'　'.repeat(depth)+x.label,href:x.href}]:[]), ...toc(x.subitems,depth+1)])
+}
+function tap(x) {
+    if (x < prefs.zone/100) turn(prefs.reverse)
+    else if (x > 1-prefs.zone/100) turn(!prefs.reverse)
+    else send('bar',true)
+}
+function gestures(doc,index) {
+    let start, swiped=false
+    doc.addEventListener('touchstart',e=>{
+        start=e.changedTouches[0]
+        swiped=false
+    },true)
+    doc.addEventListener('touchmove',e=>{
+        if (!start) return
+        if (Math.abs(e.touches[0].screenX-start.screenX)>9 || Math.abs(e.touches[0].screenY-start.screenY)>9) {
+            swiped=true
+            signal()
+        }
+        if(prefs.ink) {e.stopImmediatePropagation(); if(swiped) e.preventDefault()}
+    },{capture:true,passive:false})
+    doc.addEventListener('touchend',e=>{
+        if(!prefs.ink) return
+        e.stopImmediatePropagation()
+        if(!start || !swiped) return
+        const dx=e.changedTouches[0].screenX-start.screenX
+        const dy=e.changedTouches[0].screenY-start.screenY
+        if(Math.max(Math.abs(dx),Math.abs(dy))>35) turn((Math.abs(dx)>Math.abs(dy)?dx:dy)<0)
+    },true)
+    doc.addEventListener('click', e=>{
+        if (e.target.closest('a')) {signal();return}
+        if (swiped || !doc.getSelection().isCollapsed) return
+        const frame=doc.defaultView.frameElement
+        tap((e.clientX+frame.getBoundingClientRect().left)/innerWidth)
+    })
+    doc.addEventListener('selectionchange',()=>{
+        const s=doc.getSelection()
+        if(!s?.isCollapsed && s.rangeCount && s.toString().trim()) {
+            selection={name:s.toString().slice(0,100),href:view.getCFI(index,s.getRangeAt(0)),highlight:true}
+            send('selection',selection)
+        } else send('selection',null)
+    })
+}
+view.addEventListener('load',e=>gestures(e.detail.doc,e.detail.index))
+view.addEventListener('external-link',e=>e.preventDefault())
+view.addEventListener('draw-annotation',({detail:{draw}})=>draw(Overlayer.highlight,{color:prefs.ink?'gray':'#e6b647'}))
+view.addEventListener('create-overlay',()=> {
+    for (const m of marks) if (m.highlight) view.addAnnotation({value:m.href})
+})
+view.addEventListener('relocate',({detail:d})=>{
+    const r=view.renderer
+    const pos={cfi:d.cfi,href:d.pageItem?.href??d.tocItem?.href??'',percentage:Math.max(0,Math.min(100,100*(d.fraction??0)))}
+    const page=scrolling()?'':r.pages>2 ? r.page+' / '+(r.pages-2) : ''
+    const name=d.tocItem?.label || '第 '+((d.section?.current??0)+1)+' 章'
+    lastCfi=d.cfi
+    const save=ready && moved && !!d.cfi && d.cfi!==lastSave
+    if(save) lastSave=d.cfi
+    send('place',{...pos,page,name,save})
+    if(!scrolling()) moved=false
+})
+async function start({config,location,bookmarks}) {
+    prefs=config
+    marks=bookmarks
+    const blob=await (await fetch('/book.epub')).blob()
+    await view.open(new File([blob],'book.epub',{type:'application/epub+zip'}))
+    send('toc',toc(view.book.toc))
+    paint()
+    if(location.cfi && location.cfi.startsWith('epubcfi(')) await view.goTo(location.cfi)
+    if(!lastCfi) {
+        if(location.percentage>0) await view.goToFraction(Math.min(.999999,location.percentage/100))
+        else await view.init({showTextStart:false})
+    }
+    lastSave=lastCfi
+    ready=true
+    send('ready',true)
+}
+async function command(type,arg) {
+    if(type==='start') return start(arg)
+    if(!ready) return
+    if(type==='config') {
+        const anchor=reflow?.anchor || lastCfi
+        moved=false
+        clearTimeout(reflow?.timer)
+        prefs=arg
+        paint()
+        reflow={anchor,timer:setTimeout(async()=>{if(anchor) await view.goTo(anchor);reflow=null},120)}
+    }
+    if(type==='turn') await turn(arg)
+    if(type==='jump') {signal();await view.goTo(arg)}
+    if(type==='fraction') {signal();await view.goToFraction(Math.min(.999999,arg))}
+    if(type==='marks') {
+        for(const m of marks) if(m.highlight) await view.deleteAnnotation({value:m.href})
+        marks=arg
+        for(const m of marks) if(m.highlight) await view.addAnnotation({value:m.href})
+        for(const {doc} of view.renderer.getContents()) doc.getSelection()?.removeAllRanges()
+    }
+    if(type==='search') {
+        const found=[]
+        for await(const group of view.search({query:arg})) {
+            for(const item of group.subitems??[]) {
+                const {pre,match,post}=item.excerpt
+                found.push({name:pre.slice(-12)+match+post.slice(0,24), href:item.cfi})
+                if(found.length>=100) break
+            }
+            if(found.length>=100) break
+        }
+        send('results',found)
+    }
+}
+window.reader=(type,arg)=>command(type,arg).catch(error=>{console.error(String(error),error.stack);send('error',type)})
+send('boot',true)
