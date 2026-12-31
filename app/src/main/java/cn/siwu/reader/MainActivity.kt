@@ -37,8 +37,6 @@ import android.graphics.BitmapFactory
 @OptIn(ExperimentalMaterial3Api::class)
 class MainActivity:ComponentActivity() {
     var turnKey:((Boolean)->Unit)?=null
-    override fun onKeyDown(keyCode:Int,event:KeyEvent)=handleTurn(event) || super.onKeyDown(keyCode,event)
-    override fun onKeyUp(keyCode:Int,event:KeyEvent)=handleTurn(event) || super.onKeyUp(keyCode,event)
     fun handleTurn(event:KeyEvent):Boolean {
         val turn=turnKey ?: return false
         val forward=when(event.keyCode) {

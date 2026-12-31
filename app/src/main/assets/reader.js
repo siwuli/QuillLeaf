@@ -20,10 +20,10 @@ Object.groupBy ??= (xs, fn) => {
 const send = (type, value) => Siwu.post(JSON.stringify({ type, value }))
 const view = document.createElement('foliate-view')
 document.body.append(view)
-let prefs, marks, ready = false, moved = false, selection
+let prefs, marks, ready = false, moved = false, selection, restoredPercent = null
 let lastCfi = '', lastSave = '', reflow
 const scrolling = () => prefs.scroll && !prefs.ink
-const signal = () => { if (ready) moved = true }
+const signal = () => { if (ready) { moved = true; restoredPercent = null } }
 const turn = async forward => {
     signal()
     return forward ? view.next() : view.prev()
@@ -64,7 +64,19 @@ function tap(x) {
     else if (x > 1-prefs.zone/100) turn(!prefs.reverse)
     else send('bar',true)
 }
+function keyFocus(doc) {
+    for(const link of doc.querySelectorAll('a[href]')) {
+        if(prefs.keys && !link.hasAttribute('tabindex')) {
+            link.tabIndex=-1
+            link.dataset.siwuKey='1'
+        } else if(!prefs.keys && link.dataset.siwuKey) {
+            link.removeAttribute('tabindex')
+            delete link.dataset.siwuKey
+        }
+    }
+}
 function gestures(doc,index) {
+    keyFocus(doc)
     let start, swiped=false
 
     doc.addEventListener('touchstart',e=>{
@@ -110,7 +122,7 @@ view.addEventListener('create-overlay',()=> {
 })
 view.addEventListener('relocate',({detail:d})=>{
     const r=view.renderer
-    const pos={cfi:d.cfi,href:d.pageItem?.href??d.tocItem?.href??'',percentage:Math.max(0,Math.min(100,100*(d.fraction??0)))}
+    const pos={cfi:d.cfi,href:d.pageItem?.href??d.tocItem?.href??'',percentage:restoredPercent ?? Math.max(0,Math.min(100,100*(d.fraction??0)))}
 
     const page=scrolling()?'':r.pages>2 ? r.page+' / '+(r.pages-2) : ''
     const name=d.tocItem?.label || '第 '+((d.section?.current??0)+1)+' 章'
@@ -130,7 +142,11 @@ async function start({config,location,bookmarks}) {
 
     send('toc',toc(view.book.toc))
     paint()
-    if(location.cfi && location.cfi.startsWith('epubcfi(')) await view.goTo(location.cfi)
+    if(location.cfi && location.cfi.startsWith('epubcfi(')) {
+        restoredPercent=location.percentage
+        await view.goTo(location.cfi)
+        if(!lastCfi) restoredPercent=null
+    }
     if(!lastCfi) {
         if(location.percentage>0) await view.goToFraction(Math.min(.999999,location.percentage/100))
         else await view.init({showTextStart:false})
@@ -156,6 +172,7 @@ async function command(type,arg) {
         moved=false
         clearTimeout(reflow?.timer)
         prefs=arg
+        for(const {doc} of view.renderer.getContents()) keyFocus(doc)
         paint()
         reflow={anchor,timer:setTimeout(async()=>{if(anchor) await view.goTo(anchor);reflow=null},120)}
     }

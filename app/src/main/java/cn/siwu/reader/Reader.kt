@@ -80,7 +80,7 @@ fun engine(ctx:Context,file:File,receive:(String,JSONObject)->Unit):WebView = We
         }
     }
     addJavascriptInterface(Messenger(this,receive),"Siwu")
-    setOnKeyListener { _,_,event -> (ctx as? MainActivity)?.handleTurn(event) ?: false }
+
     loadUrl("https://reader.invalid/index.html")
 }
 @Composable fun Reader(db:Store,b:Book,initial:Position,config:JSONObject,update:(JSONObject)->Unit,exit:()->Unit) {
@@ -136,8 +136,15 @@ fun engine(ctx:Context,file:File,receive:(String,JSONObject)->Unit):WebView = We
     DisposableEffect(Unit) {
         val controller=WindowCompat.getInsetsController(window,window.decorView)
         controller.hide(WindowInsetsCompat.Type.systemBars())
+        val original=window.callback
+        val callback=object:android.view.Window.Callback by original {
+            override fun dispatchKeyEvent(event:KeyEvent):Boolean =
+                activity.handleTurn(event) || original.dispatchKeyEvent(event)
+        }
+        window.callback=callback
         onDispose {
             activity.turnKey=null
+            if(window.callback===callback) window.callback=original
             controller.show(WindowInsetsCompat.Type.systemBars())
             window.attributes=window.attributes.apply { screenBrightness=-1f }
             view?.apply { stopLoading(); removeJavascriptInterface("Siwu"); destroy() }
