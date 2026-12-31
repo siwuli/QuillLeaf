@@ -194,7 +194,11 @@ async function command(type,arg) {
         paint()
         reflow.timer=setTimeout(async()=>{
             if(current!==generation)return
-            try { if(anchor)await view.goTo(anchor) }
+            try {
+                if(anchor)await view.goTo(anchor)
+                // Reflow itself is not a user move; sync markers so the next turn saves the new page.
+                if(current===generation && lastCfi) stableCfi=lastSave=lastCfi
+            }
             finally { if(current===generation){reflow=null;moved=false} }
         },85)
         return
