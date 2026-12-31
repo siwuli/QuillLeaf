@@ -124,7 +124,9 @@ class Store private constructor(val ctx:Context,val id:String):SQLiteOpenHelper(
     }
     fun position(b:Book):Position {
         val p=obj("pos:"+b.key)
-        return Position.parse(p.optJSONObject("local") ?: p.optJSONObject("base") ?: return b.remote)
+        if(p.has("local")) return Position.parse(p.optJSONObject("local"))
+        val base=Position.parse(p.optJSONObject("base") ?: return b.remote)
+        return if(b.remote.time>base.time) b.remote else base
     }
     @Synchronized fun save(b:Book,loc:Position) {
         val p=obj("pos:"+b.key)
@@ -181,7 +183,7 @@ class Transfer(ctx:Context,params:WorkerParameters):Worker(ctx,params) {
     override fun doWork():Result {
         val id=inputData.getString("id") ?: return Result.failure()
         val db=Store.of(applicationContext,id)
-        if(db.vault.get(id)==null) return Result.success()
+        if(!db.standalone && db.vault.get(id)==null) return Result.success()
         var retry=false
         if(inputData.getString("mode")=="download") {
             for(key in db.keys("queue:")) {
@@ -209,6 +211,7 @@ class Transfer(ctx:Context,params:WorkerParameters):Worker(ctx,params) {
                     retry=e is IOException
                 }
             }
+            if(db.standalone) return if(retry) Result.retry() else Result.success()
             for(b in db.catalog()) {
                 val p=db.obj("pos:"+b.key)
                 if(p.has("local") && !p.has("conflict")) {

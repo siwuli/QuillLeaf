@@ -130,11 +130,13 @@ fun Exception.explain()=when(this) {
             },Modifier.fillMaxWidth().height(52.dp),enabled=!busy&&host.isNotBlank()&&name.isNotBlank()&&pass.isNotEmpty()) {
                 Text(if(busy)"连接中…" else "登录",fontSize=16.sp)
             }
+            TextButton({done(localId)},Modifier.fillMaxWidth(),enabled=!busy){Text("本地阅读")}
         }
     }
 }
 @Composable fun Cover(db:Store,b:Book,ink:Boolean) {
     val bitmap by produceState<android.graphics.Bitmap?>(null,db,b.cover) {
+        if(db.standalone) return@produceState
         value=withContext(Dispatchers.IO) {
             val file=File(db.dir,b.cover)
             runCatching {
@@ -173,14 +175,27 @@ fun Exception.explain()=when(this) {
     val tick by db.changes.collectAsState()
     var books by remember { mutableStateOf(db.catalog()) }
     var section by remember {mutableIntStateOf(0)}
-    var tab by remember {mutableIntStateOf(0)}
+    var tab by remember {mutableIntStateOf(if(db.standalone) 1 else 0)}
     var group by remember {mutableStateOf("")}
     var query by remember {mutableStateOf("")}
     var msg by remember {mutableStateOf("")}
     var busy by remember {mutableStateOf(false)}
     var conflict by remember {mutableStateOf<Book?>(null)}
     var prefs by remember {mutableStateOf(false)}
+    val picker=androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) {uri->
+        if(uri!=null) scope.launch {
+            try {
+                val book=withContext(Dispatchers.IO){db.importEpub(uri)}
+                books=db.catalog()
+                db.schedule()
+                open(book)
+            } catch(e:Exception) {msg="无法导入，请检查 EPUB 的格式和大小"}
+        }
+    }
+    var opening by remember {mutableStateOf(false)}
     fun refresh() {
+        if(db.standalone) {books=db.catalog();db.schedule();return}
         if(busy)return
         busy=true
         msg=""
@@ -192,10 +207,12 @@ fun Exception.explain()=when(this) {
     LaunchedEffect(db) { refresh();db.schedule();if(db.keys("queue:").isNotEmpty())db.schedule(true) }
     fun read(b:Book) {
         if(!db.file(b).isFile) {msg="下载后即可阅读";return}
-        if(busy && msg=="正在核对进度…") return
+        if(opening) return
+        opening=true
         msg="正在核对进度…"
         scope.launch {
-            withContext(Dispatchers.IO) { runCatching { db.sync(b) } }
+            if(!db.standalone) withContext(Dispatchers.IO) { runCatching { db.sync(b) } }
+            opening=false
             msg=""
             if(db.obj("pos:"+b.key).has("conflict")) conflict=b else open(b)
         }
@@ -220,14 +237,15 @@ fun Exception.explain()=when(this) {
             if(group!="" || prefs) TextButton({if(prefs)prefs=false else group=""}){Text("返回")}
             Text(if(prefs)"设置" else group.ifEmpty { sections[section] },Modifier.weight(1f),fontSize=25.sp,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
             if(!prefs) {
-                TextButton({refresh()},enabled=!busy){Text(if(busy)"更新中" else "刷新")}
+                if(db.standalone) TextButton({picker.launch(arrayOf("application/epub+zip","application/octet-stream"))}) {Text("导入")}
+                else TextButton({refresh()},enabled=!busy){Text(if(busy)"更新中" else "刷新")}
                 TextButton({prefs=true}){Text("设置")}
             }
         }
         if(prefs) {
-            Text(db.vault.get(db.id)?.str("user").orEmpty())
+            Text(if(db.standalone)"本地书库" else db.vault.get(db.id)?.str("user").orEmpty())
             TextButton({update(JSONObject(config.toString()).put("ink",!ink))}) {Text(if(ink)"退出水墨屏" else "启用水墨屏")}
-            TextButton(logout){Text("退出账号")}
+            TextButton(logout){Text(if(db.standalone)"切换到服务器" else "退出账号")}
             DavPanel(db,tick)
             return@Column
         }
@@ -251,7 +269,7 @@ fun Exception.explain()=when(this) {
         if(section==2)Text("已用 %.2f MB".format(books.sumOf {db.file(it).length()}/1048576.0),Modifier.padding(bottom=12.dp))
         val grouping=section==1 && tab!=1 && group==""
         val groups=if(grouping||section==0)selected.flatMap {b->b.groups(if(section==0)0 else tab).map {it to b}}.groupBy({it.first},{it.second}) else emptyMap()
-        val recent=if(section==0) books.sortedByDescending {db.position(it).time}.firstOrNull {db.position(it).time.isNotBlank()} else null
+        val recent=if(section==0) books.filter {it.epub}.sortedByDescending {db.position(it).time}.firstOrNull {db.position(it).time.isNotBlank()} else null
         key(section,tab,group) {
             LazyVerticalGrid(GridCells.Adaptive(98.dp),Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(13.dp),horizontalArrangement=Arrangement.spacedBy(13.dp)) {
                 if(section==0 && recent!=null) item(span={GridItemSpan(maxLineSpan)}) {
@@ -267,10 +285,10 @@ fun Exception.explain()=when(this) {
                         }
                     }
                 }
-                if(section==0 && groups.isNotEmpty()) item(span={GridItemSpan(maxLineSpan)}) {
+                if(section==0 && !db.standalone && groups.isNotEmpty()) item(span={GridItemSpan(maxLineSpan)}) {
                     Text("系列",fontSize=17.sp,fontWeight=FontWeight.Bold)
                 }
-                items(groups.entries.toList()) { (name,volumes)->
+                items(if(db.standalone && section==0) emptyList() else groups.entries.toList()) { (name,volumes)->
                     Column(Modifier.clickable {if(section==0) tab=0;section=1;group=name}) {
                         Cover(db,volumes.first(),ink)
                         Text(name,Modifier.padding(top=7.dp),fontWeight=FontWeight.Medium,maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=14.sp,lineHeight=19.sp)
@@ -296,7 +314,7 @@ fun Exception.explain()=when(this) {
                         }
                     }
                 }
-                if(!busy && (selected.isEmpty() || grouping && groups.isEmpty())) item(span={GridItemSpan(maxLineSpan)}) {Text(if(section==2)"暂无离线书籍" else "没有匹配的书籍",Modifier.padding(vertical=24.dp))}
+                if(!busy && (selected.isEmpty() || grouping && groups.isEmpty())) item(span={GridItemSpan(maxLineSpan)}) {Text(if(section==2)"暂无离线书籍" else if(books.isEmpty())"书库为空" else "没有匹配的书籍",Modifier.padding(vertical=24.dp))}
             }
         }
         HorizontalDivider()

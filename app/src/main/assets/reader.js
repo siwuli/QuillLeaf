@@ -31,7 +31,7 @@ const turn = async forward => {
 function paint() {
     const r = view.renderer
     const { ink, tone, font, size, height, space, bold, vertical } = prefs
-    const edge=Math.max(16,prefs.edge)
+    const edge=Math.max(22,prefs.edge)
     const [paper, text] = ink ? ['#fff','#000'] :
         [['#fcfbf7','#262521'],['#f2e6cd','#463924'],['#171a1b','#dcdad2']][tone]
     document.body.style.background = paper
@@ -48,7 +48,7 @@ function paint() {
             ${vertical ? 'writing-mode:vertical-rl!important;' : ''} }
         body,p,li,blockquote { ${family ? 'font-family:'+family+'!important;' : ''}
             ${bold ? 'font-weight:700!important;' : ''}
-            ${height ? 'line-height:'+height/10+'!important;' : ''} }
+            ${height ? 'line-height:'+Math.max(1.1,height/10)+'!important;' : ''} }
         ${space ? 'p { margin-block-end:'+space/10+'em!important; }' : ''}
         ${ink || tone===2 ? 'p,span,div,a,h1,h2,h3,rt {color:inherit!important;background-color:transparent!important;}' : ''}
         rt {font-size:0.55em}
@@ -101,6 +101,7 @@ function gestures(doc,index) {
         } else send('selection',null)
     })
 }
+view.addEventListener('click',e=>{if(ready)tap(e.clientX/innerWidth)})
 view.addEventListener('load',e=>gestures(e.detail.doc,e.detail.index))
 view.addEventListener('external-link',e=>e.preventDefault())
 view.addEventListener('draw-annotation',({detail:{draw}})=>draw(Overlayer.highlight,{color:prefs.ink?'gray':'#e6b647'}))
