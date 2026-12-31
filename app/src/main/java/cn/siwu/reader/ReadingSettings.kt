@@ -236,6 +236,13 @@ fun ReadingSettingsFlow(
                     if (scroll) 1 else 0
                 ) { if (it == 1) change("scroll", true) else change("scroll", false) }
                 SettingDivider()
+                ChoiceSettingRow(
+                    if (eink) "翻页动画（墨水屏即时）" else "翻页动画",
+                    listOf("即时", "轻滑", "平滑"),
+                    if (eink) 0 else config.optInt("turnAnim", 0),
+                    enabled = !eink
+                ) { change("turnAnim", it) }
+                SettingDivider()
                 SwitchRow("顶部章节", topBar) { change("topBar", it) }
                 SettingDivider()
                 SwitchRow("底部信息栏", footer) { change("footer", it) }

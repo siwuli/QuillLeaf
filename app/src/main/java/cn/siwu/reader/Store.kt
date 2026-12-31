@@ -51,6 +51,7 @@ class Store private constructor(val ctx:Context,val id:String):SQLiteOpenHelper(
     val vault=Vault(ctx)
     val api=Api(vault,id)
     val changes=MutableStateFlow(0)
+    val configChanges=MutableStateFlow(0)
     val syncLock=Any()
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private var pendingSync:Runnable?=null
@@ -90,6 +91,7 @@ class Store private constructor(val ctx:Context,val id:String):SQLiteOpenHelper(
         if(v==null) writableDatabase.delete("state","k=?",arrayOf(k))
         else writableDatabase.execSQL("INSERT OR REPLACE INTO state VALUES(?,?)",arrayOf(k,v.toString()))
         changes.update { it+1 }
+        if(k=="config") configChanges.update { it+1 }
     }
     fun refresh():List<Book> {
         val books=api.books()
@@ -148,17 +150,37 @@ class Store private constructor(val ctx:Context,val id:String):SQLiteOpenHelper(
             }
         }
     }
-    fun position(b:Book):Position {
-        val p=obj("pos:"+b.key)
-        if(p.has("local")) return Position.parse(p.optJSONObject("local"))
-        val base=Position.parse(p.optJSONObject("base") ?: return b.remote)
+    private fun positionOf(b:Book,p:JSONObject?):Position {
+        if(p?.has("local")==true) return Position.parse(p.optJSONObject("local"))
+        val base=Position.parse(p?.optJSONObject("base") ?: return b.remote)
         return if(b.remote.time>base.time) b.remote else base
     }
-    @Synchronized fun save(b:Book,loc:Position) {
-        val p=obj("pos:"+b.key)
-        if(!p.has("base")) p.put("base",b.remote.json())
-        p.put("local",loc.copy(time=Instant.now().toString()).json())
-        put("pos:"+b.key,p)
+    fun position(b:Book):Position=positionOf(b,obj("pos:"+b.key))
+    fun positions(books:List<Book>):Map<String,Position> {
+        if(books.isEmpty()) return emptyMap()
+        val keys=books.mapTo(HashSet()) { "pos:"+it.key }
+        val rows=HashMap<String,JSONObject>()
+        readableDatabase.rawQuery("SELECT k,v FROM state WHERE k LIKE 'pos:%'",null).use { c ->
+            while(c.moveToNext()) {
+                val key=c.getString(0)
+                if(key in keys) rows[key]=JSONObject(c.getString(1))
+            }
+        }
+        return books.associate { it.key to positionOf(it,rows["pos:"+it.key]) }
+    }
+    @Synchronized fun save(b:Book,loc:Position,anchor:JSONObject?=null) {
+        val db=writableDatabase
+        db.beginTransaction()
+        try {
+            // Anchor and position are one crash-consistent local update.
+            if(anchor!=null) db.execSQL("INSERT OR REPLACE INTO state VALUES(?,?)",arrayOf("anchor:"+b.key,anchor.toString()))
+            val p=obj("pos:"+b.key)
+            if(!p.has("base")) p.put("base",b.remote.json())
+            p.put("local",loc.copy(time=Instant.now().toString()).json())
+            db.execSQL("INSERT OR REPLACE INTO state VALUES(?,?)",arrayOf("pos:"+b.key,p.toString()))
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        changes.update { it+if(anchor==null) 1 else 2 }
         schedule()
     }
     fun sync(b:Book):Position = synchronized(syncLock) {

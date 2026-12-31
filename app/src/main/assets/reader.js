@@ -116,6 +116,8 @@ function paint() {
     const r = view.renderer
     const { ink, tone, size, height, space, bold, vertical } = prefs
     const eink = !!prefs.eink
+    const turnAnim = Number(prefs.turnAnim)
+    const turnDuration = eink ? 0 : turnAnim === 2 ? 240 : turnAnim === 1 ? 140 : 0
     const edge = Math.min(prefs.edge, innerWidth / 4)
     const [paper, text] = ink ? ['#fff', '#000'] : (PAPER[tone] || PAPER[0])
     const fontUrl = prefs.fontUrl || ''
@@ -129,7 +131,8 @@ function paint() {
     // the real WebView viewport instead of freezing that first innerHeight.
     view.style.cssText = 'display:block;position:fixed;inset:0;width:100%;height:100%'
     r.style.cssText = 'display:block;width:100%;height:100%'
-    r.toggleAttribute('animated', !eink)
+    r.toggleAttribute('animated', turnDuration > 0)
+    r.setAttribute('turn-duration', String(turnDuration))
     r.setAttribute('flow', scrolling() ? 'scrolled' : 'paginated')
     // Compose already reserved both physical top/bottom gutters. In paginated mode
     // half the horizontal inset comes from the grid and half from column padding.
@@ -377,7 +380,8 @@ async function command(type, arg) {
     if (!ready) return
     if (type === 'config') {
         const needsReflow = renderSignature(prefs) !== renderSignature(arg)
-        const needsPaint = needsReflow || prefs.tone !== arg.tone || prefs.ink !== arg.ink || prefs.eink !== arg.eink
+        const needsPaint = needsReflow || prefs.tone !== arg.tone || prefs.ink !== arg.ink ||
+            prefs.eink !== arg.eink || prefs.turnAnim !== arg.turnAnim
         if (!needsPaint) {
             prefs = arg
             return

@@ -1,5 +1,3 @@
-const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
-
 const debounce = (f, wait, immediate) => {
     let timeout
     return (...args) => {
@@ -13,28 +11,6 @@ const debounce = (f, wait, immediate) => {
         if (callNow) f(...args)
     }
 }
-
-const lerp = (min, max, x) => x * (max - min) + min
-const easeOutQuad = x => 1 - (1 - x) * (1 - x)
-const animate = (a, b, duration, ease, render) => new Promise(resolve => {
-    let start
-    const step = now => {
-        if (document.hidden) {
-            render(lerp(a, b, 1))
-            return resolve()
-        }
-        start ??= now
-        const fraction = Math.min(1, (now - start) / duration)
-        render(lerp(a, b, ease(fraction)))
-        if (fraction < 1) requestAnimationFrame(step)
-        else resolve()
-    }
-    if (document.hidden) {
-        render(lerp(a, b, 1))
-        return resolve()
-    }
-    requestAnimationFrame(step)
-})
 
 // collapsed range doesn't return client rects sometimes (or always?)
 // try make get a non-collapsed range or element
@@ -452,6 +428,7 @@ export class Paginator extends HTMLElement {
     #anchor = 0 // anchor view to a fraction (0-1), Range, or Element
     #justAnchored = false
     #locked = false // while true, prevent any further navigation
+    #animation = null
     #styles
     #styleMap = new WeakMap()
     #mediaQuery = matchMedia('(prefers-color-scheme: dark)')
@@ -767,6 +744,7 @@ export class Paginator extends HTMLElement {
         return { height, width, margin, gap, columnWidth }
     }
     render() {
+        this.#cancelScrollAnimation()
         if (!this.#view) return
         const direction = this.#view.refreshDirection?.()
         if (direction) {
@@ -908,9 +886,30 @@ export class Paginator extends HTMLElement {
         const offset = this.#getRectMapper()(rect).left
         return this.#scrollToPage(Math.floor(offset / this.size) + (this.#rtl ? -1 : 1), reason)
     }
+    #cancelScrollAnimation() {
+        if (!this.#animation) return
+        this.#animation.cancel()
+        this.#animation = null
+        if (this.#view?.element) this.#view.element.style.transform = ''
+    }
+    #startScrollAnimation(from, to, duration) {
+        const view = this.#view?.element
+        if (!view?.animate || document.hidden || !(duration > 0)) return null
+        const horizontal = this.scrollProp === 'scrollLeft'
+        const delta = from - to
+        const transform = horizontal
+            ? `translate3d(${delta}px, 0, 0)` : `translate3d(0, ${delta}px, 0)`
+        const animation = view.animate(
+            [{ transform: 'translate3d(0, 0, 0)' }, { transform }],
+            { duration, easing: 'cubic-bezier(0.22, 0.7, 0.24, 1)', fill: 'forwards' },
+        )
+        this.#animation = animation
+        return animation
+    }
     async #scrollTo(offset, reason, smooth) {
         const element = this.#container
         const { scrollProp, size } = this
+        this.#cancelScrollAnimation()
         if (element[scrollProp] === offset) {
             this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
             this.#afterScroll(reason)
@@ -918,18 +917,27 @@ export class Paginator extends HTMLElement {
         }
         // FIXME: vertical-rl only, not -lr
         if (this.scrolled && this.#vertical) offset = -offset
-        if ((reason === 'snap' || smooth) && this.hasAttribute('animated')) return animate(
-            element[scrollProp], offset, 300, easeOutQuad,
-            x => element[scrollProp] = x,
-        ).then(() => {
-            this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
-            this.#afterScroll(reason)
-        })
-        else {
-            element[scrollProp] = offset
-            this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
-            this.#afterScroll(reason)
+        if ((reason === 'snap' || smooth) && this.hasAttribute('animated')) {
+            const duration = Number(this.getAttribute('turn-duration') ?? 300)
+            const animation = this.#startScrollAnimation(element[scrollProp], offset, duration)
+            if (animation) {
+                await animation.finished.catch(() => {})
+                if (animation !== this.#animation) return
+                this.#animation = null
+                // Commit the real scroll position and release the compositor
+                // transform in one task so the final visual frame does not jump.
+                element[scrollProp] = offset
+                animation.cancel()
+                if (this.#view?.element) this.#view.element.style.transform = ''
+                this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
+                this.#afterScroll(reason)
+                return
+            }
         }
+        element[scrollProp] = offset
+        if (this.#view?.element) this.#view.element.style.transform = ''
+        this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
+        this.#afterScroll(reason)
     }
     async #scrollToPage(page, reason, smooth) {
         const offset = this.size * (this.#rtl ? -page : page)
@@ -1086,7 +1094,6 @@ export class Paginator extends HTMLElement {
             index: this.#adjacentIndex(dir),
             anchor: prev ? () => 1 : () => 0,
         })
-        if (shouldGo || !this.hasAttribute('animated')) await wait(100)
         this.#locked = false
     }
     prev(distance) {
@@ -1140,6 +1147,7 @@ export class Paginator extends HTMLElement {
     }
     destroy() {
         this.#observer.unobserve(this)
+        this.#cancelScrollAnimation()
         this.#view.destroy()
         this.#view = null
         this.sections[this.#index]?.unload?.()

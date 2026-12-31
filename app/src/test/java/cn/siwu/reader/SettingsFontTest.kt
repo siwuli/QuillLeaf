@@ -33,7 +33,7 @@ class SettingsFontTest {
         for (forbidden in listOf("ink", "fontUrl", "fontFormat", "uiSize", "book", "cfi", "anchor"))
             assertFalse(forbidden, d.has(forbidden))
         assertEquals(setOf("tone", "font", "size", "height", "space", "edge", "topMargin", "bottomMargin", "zone", "light", "weight", "bold",
-            "orientation", "scroll", "vertical", "keys", "reverse", "oneHand", "statusBar", "navBar", "keepAwake",
+            "orientation", "turnAnim", "scroll", "vertical", "keys", "reverse", "oneHand", "statusBar", "navBar", "keepAwake",
             "topBar", "footer", "pageInfo", "clock", "battery", "fontId"), d.keys().asSequence().toSet())
     }
 

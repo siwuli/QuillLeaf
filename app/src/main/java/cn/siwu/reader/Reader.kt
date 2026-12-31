@@ -43,6 +43,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import org.json.JSONArray
@@ -77,6 +80,7 @@ fun settings(source: JSONObject): JSONObject = JSONObject().apply {
     number("weight", defaultWeight, 0, 3)
     put("bold", getInt("weight") >= 3)
     number("orientation", 0, 0, 2)
+    number("turnAnim", 0, 0, 2)
     for (k in listOf("scroll", "vertical", "keys", "reverse", "oneHand", "statusBar", "navBar", "keepAwake"))
         put(k, source.optBoolean(k, false))
     for (k in listOf("topBar", "footer", "pageInfo", "clock", "battery"))
@@ -197,6 +201,15 @@ fun Reader(
     val interaction = remember { ReaderInteraction() }
     var undo by remember { mutableStateOf<JSONObject?>(null) }
     fun toast(message: String) = android.widget.Toast.makeText(context,message,android.widget.Toast.LENGTH_SHORT).show()
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    val progress = remember(db,b.key) {
+        ProgressQueue("progress-${b.key}", onError = {
+            mainHandler.post { toast("进度保存失败，请检查存储空间") }
+        }) { raw ->
+            val saved = JSONObject(raw)
+            db.save(b, Position.parse(saved), saved)
+        }
+    }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
@@ -331,9 +344,7 @@ fun Reader(
             "place" -> {
                 place = msg.getJSONObject("value")
                 if (place.optBoolean("save")) {
-                    val section = place.str("section")
-                    db.put("anchor:" + b.key, place)
-                    db.save(b, Position.parse(place))
+                    progress.submit(place.toString())
                 }
             }
             "turned" -> msg.optJSONObject("value")?.let {
@@ -365,9 +376,19 @@ fun Reader(
     LaunchedEffect(undo) { if (undo!=null) { delay(6000); undo=null } }
     val window = activity.window
     val controller = remember(window) { WindowCompat.getInsetsController(window, window.decorView) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, progress) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) progress.flush()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
+            progress.close()
             activity.readerKeySession = null
             controller.show(WindowInsetsCompat.Type.systemBars())
             window.attributes = window.attributes.apply { screenBrightness = -1f }

@@ -40,7 +40,7 @@ def route(r):
     r.fulfill(path=file, content_type={'.js':'text/javascript','.html':'text/html; charset=utf-8','.otf':'font/otf'}.get(file.suffix,'application/octet-stream'))
 
 cfg = dict(ink=False,eink=False,tone=0,size=20,height=18,space=0,font=0,bold=False,weight=0,
-           vertical=False,scroll=False,edge=20,topMargin=8,bottomMargin=8,zone=30)
+           vertical=False,scroll=False,edge=20,topMargin=8,bottomMargin=8,zone=30,turnAnim=0)
 def until(page,predicate,timeout):
     for _ in range(timeout//40):
         if page.evaluate(predicate): return
@@ -292,7 +292,7 @@ def eink_checks(page):
             const view=document.querySelector('foliate-view'), r=view.renderer
             const {doc}=r.getContents()[0], s=doc.defaultView.getComputedStyle(doc.body)
             return {paper:getComputedStyle(document.body).backgroundColor, docBg:s.backgroundColor, text:s.color,
-                    animated:r.hasAttribute('animated'),
+                    animated:r.hasAttribute('animated'), duration:r.getAttribute('turn-duration'),
                     filters:[...doc.querySelectorAll('img,svg')].map(el=>getComputedStyle(el).filter)}
         }""")
     start(page, dict(cfg))
@@ -301,7 +301,17 @@ def eink_checks(page):
     color=styles()
     assert color['paper']==normal['paper'] and color['docBg']==normal['docBg'] and color['text']==normal['text'], (normal,color)
     assert all(f=='none' for f in color['filters']), color
-    assert normal['animated'] and not color['animated'], (normal,color)
+    assert not normal['animated'] and not color['animated'], (normal,color)
+    assert normal['duration']=='0' and color['duration']=='0', (normal,color)
+    # Optional smooth animation is phone-only and still keeps colors intact.
+    start(page, dict(cfg,turnAnim=2))
+    smooth=styles()
+    assert smooth['animated'] and smooth['duration']=='240', smooth
+    assert smooth['paper']==normal['paper'] and smooth['docBg']==normal['docBg'] and smooth['text']==normal['text'], (normal,smooth)
+    start(page, dict(cfg,eink=True,turnAnim=2))
+    eink_smooth=styles()
+    assert not eink_smooth['animated'] and eink_smooth['duration']=='0', eink_smooth
+    assert eink_smooth['paper']==normal['paper'] and eink_smooth['docBg']==normal['docBg'] and eink_smooth['text']==normal['text'], (normal,eink_smooth)
     page.screenshot(path=out/'eink-color-preserved.png')
     start(page, dict(cfg,eink=True,ink=True))
     mono=styles()
@@ -420,6 +430,29 @@ def eink_checks(page):
     command(page,'turn',True)
     page.wait_for_timeout(100)
     assert turned_count()==1
+    # Rapidly queued turns stay ordered, commit distinct CFIs once, and settle once each.
+    fresh()
+    before_page=page.evaluate("document.querySelector('foliate-view').renderer.page")
+    page.evaluate("Promise.all([reader('turn',true),reader('turn',true),reader('turn',true)])")
+    page.wait_for_timeout(50)
+    assert turned_count()==3, page.evaluate("msgs.filter(m=>m.type==='turned')")
+    saves=page.evaluate("msgs.filter(m=>m.type==='place'&&m.value.save)")
+    assert len(saves)==3, saves
+    assert len({m['value']['cfi'] for m in saves})==3, saves
+    assert saves[-1]['value']['cfi']==page.evaluate("msgs.filter(m=>m.type==='turned').at(-1).value.cfi"), saves
+    assert page.evaluate("document.querySelector('foliate-view').renderer.page")==before_page+3
+    assert page.evaluate("msgs.filter(m=>m.type==='turned'&&m.value.chapterChanged).length")==0
+    # Right and left tap zones still turn pages once each through the pointer path.
+    fresh()
+    before_page=page.evaluate("document.querySelector('foliate-view').renderer.page")
+    page.mouse.click(340,330)
+    page.wait_for_timeout(120)
+    assert page.evaluate("document.querySelector('foliate-view').renderer.page")==before_page+1
+    assert turned_count()==1
+    page.mouse.click(20,330)
+    page.wait_for_timeout(120)
+    assert page.evaluate("document.querySelector('foliate-view').renderer.page")==before_page
+    assert turned_count()==2
     print('eink color preservation, explicit monochrome, animation reduction and completed-turn accounting passed')
 
 if __name__=='__main__':
