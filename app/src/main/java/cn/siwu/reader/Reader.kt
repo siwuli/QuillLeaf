@@ -128,7 +128,7 @@ fun engine(ctx: Context, file: File, receive: (String, JSONObject) -> Unit): Web
     webChromeClient = object : WebChromeClient() {
         override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
             if (BuildConfig.DEBUG && (msg.messageLevel() == ConsoleMessage.MessageLevel.ERROR || msg.message().startsWith("Siwu")))
-                android.util.Log.i("SiwuEngine", "阅读脚本：" + msg.message() + " @" + msg.lineNumber())
+                android.util.Log.i("SiwuEngine", "阅读脚本 " + msg.messageLevel() + " @" + msg.lineNumber())
             return true
         }
     }
@@ -494,7 +494,7 @@ fun Reader(
                     )
                 }
             }
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(
+            Box(Modifier.weight(1f).fillMaxWidth().padding(
                 top = with(density) { layout.before.toDp() }, bottom = with(density) { layout.after.toDp() }
             )) {
                 AndroidView(

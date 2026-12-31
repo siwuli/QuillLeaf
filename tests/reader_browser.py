@@ -71,23 +71,32 @@ def run(page):
     for w,h in [(360,640),(390,844),(640,360)]:
         page.set_viewport_size(dict(width=w,height=h-62))
         start(page)
+        first=measure(page)['total']//2-2
+        for _ in range(first-2):
+            command(page,'turn',True)
+            page.wait_for_timeout(380)
         for i in range(5):
             command(page,'turn',True)
             page.wait_for_timeout(380)
             m=measure(page)
             print(m,flush=True)
-            assert m['page']==i+2 and m['total']>m['page']
+            assert m['page']==first+i and m['total']>m['page']
             assert 18<=m['left']<=22 and 0<=m['top']<=16 and 0<=m['bottom']<53
             report.append(m)
-            page.screenshot(path=out/f"{w}-p{i+2}.png")
+            page.screenshot(path=out/f"{w}-p{first+i}.png")
     page.set_viewport_size(dict(width=360,height=578))
     for kind,changes in [('vertical',dict(vertical=True)),('scroll',dict(scroll=True)),('night',dict(tone=2)),('ink',dict(ink=True))]:
         start(page,dict(cfg,**changes))
         command(page,"turn",True)
         page.wait_for_timeout(400)
+        if kind=='vertical':
+            for _ in range(3):
+                command(page,'turn',True)
+                page.wait_for_timeout(400)
         m=measure(page)
         print(kind,m,flush=True)
         assert m['lines']>0
+        if kind=='vertical': assert m['top']<=6 and m['bottom']<32
         page.screenshot(path=out/f"{kind}.png")
     (out/'metrics.json').write_text(json.dumps(report,indent=2),encoding='utf8')
 
@@ -153,6 +162,61 @@ def exercise(page):
     assert page.evaluate("overlayCount()===1 && !msgs.some(m=>m.type==='place'&&m.value.save)")
     start(page,marks=[mark])
     until(page,"document.querySelector('foliate-view').renderer.getContents()[0].overlayer.element.children.length===1",timeout=2000)
+    # A range crossing the visible page must retain both off-screen ends.
+    command(page,'turn',True)
+    page.wait_for_timeout(420)
+    page.evaluate("""() => {
+        const {doc}=document.querySelector("foliate-view").renderer.getContents()[0]
+        const n=[...doc.querySelectorAll("p")].find(p=>p.textContent.length>1000).firstChild
+        const s=doc.getSelection(),r=doc.createRange()
+        r.setStart(n,100);r.setEnd(n,800);s.removeAllRanges();s.addRange(r)
+    }""")
+    until(page,"msgs.at(-1)?.value?.phase==='selection'",1800)
+    val=page.evaluate("msgs.at(-1).value")
+    assert len(val['text'])==700
+    command(page,'clearSelection',True)
+    command(page,'marks',[dict(mark,href=val['href'])])
+    page.wait_for_timeout(80)
+    assert page.evaluate("""() => {
+        const v=document.querySelector('foliate-view')
+        const {doc}=v.renderer.getContents()[0]
+        return v.resolveNavigation(msgs.findLast(m=>m.value?.text?.length===700).value.href).anchor(doc).toString().length===700
+    }""")
+    command(page,'jump','c2.xhtml')
+    page.wait_for_timeout(500)
+    page.evaluate("""() => {
+        const {doc}=document.querySelector("foliate-view").renderer.getContents()[0]
+        const ps=doc.querySelectorAll("p"),s=doc.getSelection(),r=doc.createRange()
+        r.setStart(ps[1].firstChild,2);r.setEnd(ps[2].firstChild,6)
+        s.removeAllRanges();s.addRange(r)
+    }""")
+    until(page,"msgs.at(-1)?.value?.phase==='selection'",1800)
+    val=page.evaluate("msgs.at(-1).value")
+    assert '天色将明' in val['text'] and '小镇' in val['text']
+    command(page,'clearSelection',True)
+    command(page,'marks',[dict(mark,href=val['href'])])
+    page.wait_for_timeout(100)
+    page.screenshot(path=out/'paragraphs.png')
+    command(page,'jump','c1.xhtml')
+    page.wait_for_timeout(550)
+    page.evaluate("""() => {
+        const {doc}=document.querySelector("foliate-view").renderer.getContents()[0]
+        const n=doc.querySelector('h1').firstChild,s=doc.getSelection(),r=doc.createRange()
+        r.setStart(n,0);r.setEnd(n,3);s.removeAllRanges();s.addRange(r)
+    }""")
+    until(page,"msgs.at(-1)?.value?.phase==='selection'",1800)
+    val=page.evaluate("msgs.at(-1).value")
+    assert val['vertical']
+    command(page,'clearSelection',True)
+    command(page,'marks',[dict(mark,href=val['href'])])
+    page.wait_for_timeout(120)
+    page.screenshot(path=out/'vertical-underline.png')
+    assert page.evaluate("""() => {
+        const {overlayer}=document.querySelector('foliate-view').renderer.getContents()[0]
+        const r=overlayer.element.querySelector('rect').getBoundingClientRect()
+        return r.height>r.width
+    }""")
+    print('chapter-internal 700-character CFI roundtrip, cross-paragraph and vertical selection passed')
     print('20 selections + cancel, 120 characters, hit, edit, remove, restore, resize and restart passed')
 
 if __name__=='__main__':

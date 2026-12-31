@@ -71,6 +71,18 @@ fun Store.restore(packet:JSONObject) {
     }
     configure(config)
 }
+internal fun putDavSnapshot(url:String,basic:String,snapshot:JSONObject,previousTag:String?):String {
+    val condition=if(previousTag==null) mapOf("If-None-Match" to "*") else {
+        require(previousTag.isNotBlank() && !previousTag.startsWith("W/"))
+        mapOf("If-Match" to previousTag)
+    }
+    val write=connect(url,"PUT",basic,snapshot,condition)
+    try {
+        if(write.responseCode !in 200..299) throw Failure(write.responseCode)
+        return write.getHeaderField("ETag").orEmpty()
+    } finally {write.disconnect()}
+}
+
 fun Store.davSync() = synchronized(syncLock) {
     val auth=vault.get("dav$id") ?: return@synchronized
     val url=auth.getString("url")+"/siwu-$id.json"
@@ -130,13 +142,8 @@ fun Store.davSync() = synchronized(syncLock) {
     val newTag=if(remote==null || remoteConfig!=nextConfig ||
         (include && snapshot.optJSONObject("books")?.toString().orEmpty()!=remote.optJSONObject("books")?.toString().orEmpty()) ||
         (include && snapshot.optJSONObject("books")?.toString().orEmpty().digest()!=old.str("backup"))) {
-        val condition=if(remote==null) mapOf("If-None-Match" to "*") else mapOf("If-Match" to etag)
         if (vault.get("dav$id")?.toString()!=auth.toString()) return@synchronized
-        val write=connect(url,"PUT",basic,snapshot,condition)
-        try {
-            if(write.responseCode !in 200..299) throw Failure(write.responseCode)
-            write.getHeaderField("ETag").orEmpty()
-        } finally {write.disconnect()}
+        putDavSnapshot(url,basic,snapshot,if(remote==null) null else etag)
     } else etag
     if(vault.get("dav$id")?.toString()!=auth.toString()) return@synchronized
     if(include) {

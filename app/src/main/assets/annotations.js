@@ -23,7 +23,7 @@ export function annotationLayer(view, send, prefs, suspendNavigation) {
             x: frame.x + r.x, y: frame.y + r.y, w:r.width, h:r.height
         })).filter(r => r.x+r.w > 1 && r.x < innerWidth-1 && r.y+r.h > 1 && r.y < innerHeight-1)
         if (!rects.length) return null
-        const first = rects[0], last = rects.at(-1)
+        const first = rects[0], last = rects[rects.length-1]
         const vertical = getComputedStyle(doc.body).writingMode.startsWith('vertical')
         const top = Math.min(...rects.map(r => r.y)), bottom = Math.max(...rects.map(r => r.y+r.h))
         return {top: Math.max(0,top/innerHeight), bottom: Math.min(1,bottom/innerHeight),
@@ -33,6 +33,7 @@ export function annotationLayer(view, send, prefs, suspendNavigation) {
     function activate(ids, range) {
         const doc = range.startContainer.ownerDocument
         if (blocked || doc !== current) return
+        if (range.toString().length > 250000) { send('selectionLimit',{session,epoch}); return }
         const rect = bounds(doc, range)
         if (!rect) return
         suspendNavigation()
@@ -116,6 +117,7 @@ export function annotationLayer(view, send, prefs, suspendNavigation) {
         }
         let wasSelecting = false
         doc.addEventListener('selectionchange',settle)
+        doc.addEventListener('pointerdown', () => { wasSelecting = locked() },true)
         doc.addEventListener('touchstart', () => {
             wasSelecting = locked()
             touching = true

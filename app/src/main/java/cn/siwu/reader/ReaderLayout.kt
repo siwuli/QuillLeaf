@@ -10,7 +10,7 @@ internal data class ReaderLayout(
 ) {
     fun safe(system: Int, corner: Int) = max(system, corner) + outside
     fun available(height: Int, top: Int, bottom: Int, header: Boolean, footer: Boolean): Int =
-        height - top - bottom - before - after - bar * (header.compareTo(false) + footer.compareTo(false))
+        height - top - bottom - before - after - (if (header) bar else 0) - (if (footer) bar else 0)
 
     companion object {
         fun from(config: JSONObject, density: Float, linePx: Int): ReaderLayout {

@@ -32,7 +32,7 @@ internal class ReaderInteraction(val session: String = UUID.randomUUID().toStrin
             "selecting" -> Phase.Selecting
             "selection" -> if (event.str("href").startsWith("epubcfi(") && event.str("text").isNotBlank())
                 Phase.Selection else return false
-            "annotation" -> if (event.optJSONArray("ids")?.length() != 0) Phase.Annotation else return false
+            "annotation" -> if ((event.optJSONArray("ids")?.length() ?: 0) > 0) Phase.Annotation else return false
             "idle" -> Phase.Reading
             else -> return false
         }

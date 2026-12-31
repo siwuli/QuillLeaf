@@ -482,7 +482,7 @@ export class Paginator extends HTMLElement {
             --_max-column-count: 2;
             --_max-column-count-portrait: 1;
             --_max-column-count-spread: var(--_max-column-count);
-            --_half-gap: calc(var(--_gap) / 2);
+            --_half-gap: calc(var(--reader-side, var(--_gap)) / 2);
             --_max-width: calc(var(--_max-inline-size) * var(--_max-column-count-spread));
             --_max-height: var(--_max-block-size);
             display: grid;
@@ -724,7 +724,9 @@ export class Paginator extends HTMLElement {
         //     f(x) = x / (1 + x).
         // But we want to keep the outer padding, and make the inner gap bigger.
         // So we apply the inverse, f⁻¹ = -x / (x - 1) to the column gap.
-        const gap = -g / (g - 1) * size
+        // Avoid percentage rounding drift across hundreds of pages.
+        const side = parseFloat(style.getPropertyValue('--reader-side'))
+        const gap = Number.isFinite(side) ? (vertical ? 0 : side) : -g / (g - 1) * size
 
         const flow = this.getAttribute('flow')
         if (flow === 'scrolled') {
