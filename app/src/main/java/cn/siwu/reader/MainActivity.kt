@@ -55,6 +55,13 @@ class MainActivity:ComponentActivity() {
             var reading by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
             val db=id?.let {Store.of(this,it)}
             var config by remember(id) { mutableStateOf(settings(db?.obj("config") ?: JSONObject())) }
+            if(db!=null) {
+                val revision by db.changes.collectAsState()
+                LaunchedEffect(revision) {
+                    val fresh=settings(db.obj("config"))
+                    if(config.toString()!=fresh.toString()) config=fresh
+                }
+            }
             val ink=config.getBoolean("ink")
             val dark=config.getInt("tone")==2 || (isSystemInDarkTheme() && config.getInt("tone")==0)
             val colors=when {
@@ -64,7 +71,7 @@ class MainActivity:ComponentActivity() {
             }
             fun update(next:JSONObject) {
                 config=next
-                db?.put("config",next)
+                db?.configure(next)
             }
             fun session(newId:String?) {
                 reading=null
@@ -221,6 +228,7 @@ fun Exception.explain()=when(this) {
             Text(db.vault.get(db.id)?.str("user").orEmpty())
             TextButton({update(JSONObject(config.toString()).put("ink",!ink))}) {Text(if(ink)"退出水墨屏" else "启用水墨屏")}
             TextButton(logout){Text("退出账号")}
+            DavPanel(db,tick)
             return@Column
         }
         if(msg!="") Text(msg,Modifier.padding(vertical=5.dp),color=MaterialTheme.colorScheme.primary)

@@ -169,7 +169,7 @@ async function command(type,arg) {
     }
     if(type==='search') {
         const found=[]
-        for await(const group of view.search({query:arg})) {
+        for await(const group of view.search({query:arg,drawOptions:{color:prefs.ink?'black':'#48785e',width:2}})) {
             for(const item of group.subitems??[]) {
                 const {pre,match,post}=item.excerpt
                 found.push({name:pre.slice(-12)+match+post.slice(0,24), href:item.cfi})

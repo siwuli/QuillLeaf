@@ -103,6 +103,7 @@ fun engine(ctx:Context,file:File,receive:(String,JSONObject)->Unit):WebView = We
     fun changeMarks(items:List<JSONObject>) {
         marks=JSONArray(items)
         db.put("marks:"+b.key,marks)
+        if(db.get("davOn")=="1") db.schedule()
         command("marks",marks)
     }
     fun handle(type:String,msg:JSONObject) {

@@ -174,7 +174,7 @@ class Store private constructor(val ctx:Context,val id:String):SQLiteOpenHelper(
             .setInitialDelay(if(download) 0L else 3L,TimeUnit.SECONDS)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,10,TimeUnit.SECONDS)
             .build()
-        WorkManager.getInstance(ctx).enqueueUniqueWork(id+name,ExistingWorkPolicy.APPEND_OR_REPLACE,request)
+        WorkManager.getInstance(ctx).enqueueUniqueWork(id+name,if(download) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.REPLACE,request)
     }
 }
 class Transfer(ctx:Context,params:WorkerParameters):Worker(ctx,params) {
@@ -202,6 +202,13 @@ class Transfer(ctx:Context,params:WorkerParameters):Worker(ctx,params) {
                 }
             }
         } else {
+            if(db.get("davOn")=="1") {
+                try {db.davSync()} catch(e:Exception) {
+                    db.put("davStatus",if(e is Failure) "同步失败（${e.code}）" else "请检查网络、目录和 ETag")
+                    if(BuildConfig.DEBUG) android.util.Log.w("SiwuDav",e.javaClass.simpleName+" "+e.stackTrace.firstOrNull {it.className.startsWith("cn.siwu")})
+                    retry=e is IOException
+                }
+            }
             for(b in db.catalog()) {
                 val p=db.obj("pos:"+b.key)
                 if(p.has("local") && !p.has("conflict")) {
