@@ -153,7 +153,7 @@ fun QuickReadingControls(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val canFlip = !ink
+            val canFlip = true
             ShortcutTile(
                 if (canFlip && scroll) "滚动" else "分页",
                 if (canFlip && scroll) Icons.Outlined.ViewAgenda else Icons.AutoMirrored.Outlined.MenuBook,

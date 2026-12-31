@@ -23,7 +23,10 @@ document.body.append(view)
 let prefs, ready = false, moved = false, restoredPercent = null
 const annotations = annotationLayer(view,send,()=>prefs,()=>{ moved=false; moveStartCfi='' })
 let previousSection = null, lastSection = 0, chapters = []
-let stableCfi = "", generation = 0
+let stableCfi = "", generation = 0, turnChain = Promise.resolve()
+// Non-turn navigation and reflows invalidate a turn that was already in flight.
+let navVersion = 0, navigationBusy = 0
+let lastTurnChapter = false, lastTurnPicture = false
 let lastCfi = '', lastSave = '', moveStartCfi = '', reflow
 // Use a separate CSS family for each actual file. Replacing a single face under the
 // same name can leave a previous face visible while Android WebView reflows.
@@ -52,10 +55,11 @@ function selectedFamily() {
     const base = ['', 'serif', 'sans-serif', 'monospace'][prefs.font] || ''
     return prefs.fontUrl ? "'" + faceName(prefs.fontUrl) + "'" + (base ? ', ' + base : '') : base
 }
-const scrolling = () => prefs.scroll && !prefs.ink
-const signal = () => {
+const scrolling = () => prefs.scroll
+const signal = (invalidate = true) => {
     if (!ready) return
     cancelReflow()
+    if (invalidate) navVersion++
     moved = true
     moveStartCfi = lastCfi
     restoredPercent = null
@@ -69,13 +73,39 @@ const PAPER = [
 ]
 const WEIGHTS = [400, 500, 600, 700]
 
-const turn = async forward => {
-    if (annotations.locked()) return
-    signal()
-    return forward ? view.next() : view.prev()
+// A page counts only after the engine has actually settled on another page.
+// Blocked turns, boundary no-ops, selection locks and reflows never emit turned.
+const performTurn = async forward => {
+    if (annotations.locked()) return false
+    const before = lastCfi
+    const version = navVersion
+    const currentGeneration = generation
+    const wasReflow = !!reflow
+    const wasScrolling = scrolling()
+    signal(false)
+    const result = forward ? await view.next() : await view.prev()
+    await afterLayout()
+    const after = lastCfi
+    const changed = !wasScrolling && !scrolling() && !wasReflow && !reflow &&
+        generation === currentGeneration && version === navVersion && navigationBusy === 0 &&
+        !annotations.locked() && !!after && !!before && after !== before
+    if (changed) {
+        send('turned', { changed: true, forward, cfi: after, chapterChanged: lastTurnChapter, picture: lastTurnPicture })
+        return true
+    }
+    moved = false
+    moveStartCfi = ''
+    return result
+}
+const turn = forward => {
+    const run = async () => {
+        try { return await performTurn(forward) } catch (e) { moved = false; moveStartCfi = ''; throw e }
+    }
+    turnChain = turnChain.then(run, run)
+    return turnChain
 }
 function renderSignature(value) {
-    return ['ink', 'font', 'fontId', 'fontUrl', 'size', 'edge', 'topMargin', 'bottomMargin', 'space', 'height', 'bold', 'weight', 'vertical', 'scroll']
+    return ['font', 'fontId', 'fontUrl', 'size', 'edge', 'topMargin', 'bottomMargin', 'space', 'height', 'bold', 'weight', 'vertical', 'scroll']
         .map(key => String(value[key]))
         .join('|')
 }
@@ -85,6 +115,7 @@ function layoutSignature() {
 function paint() {
     const r = view.renderer
     const { ink, tone, size, height, space, bold, vertical } = prefs
+    const eink = !!prefs.eink
     const edge = Math.min(prefs.edge, innerWidth / 4)
     const [paper, text] = ink ? ['#fff', '#000'] : (PAPER[tone] || PAPER[0])
     const fontUrl = prefs.fontUrl || ''
@@ -98,7 +129,7 @@ function paint() {
     // the real WebView viewport instead of freezing that first innerHeight.
     view.style.cssText = 'display:block;position:fixed;inset:0;width:100%;height:100%'
     r.style.cssText = 'display:block;width:100%;height:100%'
-    r.toggleAttribute('animated', !ink)
+    r.toggleAttribute('animated', !eink)
     r.setAttribute('flow', scrolling() ? 'scrolled' : 'paginated')
     // Compose already reserved both physical top/bottom gutters. In paginated mode
     // half the horizontal inset comes from the grid and half from column padding.
@@ -208,10 +239,10 @@ function gestures(doc, index) {
             swiped = true
             signal()
         }
-        if (prefs.ink) { e.stopImmediatePropagation(); if (swiped) e.preventDefault() }
+        if (prefs.eink && !scrolling()) { e.stopImmediatePropagation(); if (swiped) e.preventDefault() }
     }, { capture: true, passive: false })
     doc.addEventListener('touchend', e => {
-        if (!prefs.ink) return
+        if (!prefs.eink || scrolling()) return
         e.stopImmediatePropagation()
         if (!start || !swiped) return
         const dx = e.changedTouches[0].screenX - start.screenX
@@ -258,7 +289,7 @@ view.addEventListener('relocate', ({ detail: d }) => {
     const hasNext = chapterIndex >= 0 && chapterIndex < chapters.length - 1
     const chapterChanged = previousSection != null && section !== previousSection
     previousSection = section
-    const picture = save && prefs.ink && view.renderer.getContents().some(({ doc }) => {
+    const picture = save && prefs.eink && view.renderer.getContents().some(({ doc }) => {
         const frame = doc.defaultView.frameElement.getBoundingClientRect()
         return [...doc.images].some(img => {
             const rect = img.getBoundingClientRect()
@@ -266,6 +297,8 @@ view.addEventListener('relocate', ({ detail: d }) => {
                 rect.bottom + frame.top > 0 && rect.top + frame.top < innerHeight
         })
     })
+    lastTurnChapter = chapterChanged
+    lastTurnPicture = picture
     send('place', { ...pos, page, name, save, signature, section, chapterChanged, picture, hasPrev, hasNext })
     if (save && !scrolling()) moved = false
 })
@@ -321,6 +354,7 @@ function scheduleReflow(anchor) {
     annotations.clear()
     moved = false
     const current = ++generation
+    navVersion++
     clearTimeout(reflow?.timer)
     reflow = { anchor }
     reflow.timer = setTimeout(async () => {
@@ -343,7 +377,7 @@ async function command(type, arg) {
     if (!ready) return
     if (type === 'config') {
         const needsReflow = renderSignature(prefs) !== renderSignature(arg)
-        const needsPaint = needsReflow || prefs.tone !== arg.tone || prefs.ink !== arg.ink
+        const needsPaint = needsReflow || prefs.tone !== arg.tone || prefs.ink !== arg.ink || prefs.eink !== arg.eink
         if (!needsPaint) {
             prefs = arg
             return
@@ -361,25 +395,27 @@ async function command(type, arg) {
         return
     }
     if (['turn','jump','fraction','chapter'].includes(type)) annotations.block(false)
-    if (reflow && ['turn', 'jump', 'fraction', 'chapter'].includes(type)) {
-        clearTimeout(reflow.timer)
-        generation++
-        reflow = null
-    }
     if (type === 'turn') await turn(arg)
-    if (type === 'jump') { annotations.clear(); signal(); await view.goTo(arg) }
-    if (type === 'fraction') { signal(); await view.goToFraction(Math.min(.999999, arg)) }
+    if (type === 'jump') {
+        annotations.clear()
+        navigationBusy++
+        try { signal(); await view.goTo(arg) } finally { navigationBusy-- }
+    }
+    if (type === 'fraction') {
+        navigationBusy++
+        try { signal(); await view.goToFraction(Math.min(.999999, arg)) } finally { navigationBusy-- }
+    }
     if (type === 'chapter') {
         const current = chapterAt(lastSection ?? 0)
         const target = chapters[current + (arg ? 1 : -1)]
         if (target) {
-            signal()
-            await view.goTo(target.href)
+            navigationBusy++
+            try { signal(); await view.goTo(target.href) } finally { navigationBusy-- }
         }
     }
     if (type === 'marks') return annotations.update(arg)
-    if (type === 'clearSelection') return annotations.clear()
-    if (type === 'panel') return annotations.block(arg)
+    if (type === 'clearSelection') { navVersion++; return annotations.clear() }
+    if (type === 'panel') { navVersion++; return annotations.block(arg) }
     if (type === 'search') {
         const found = []
         for await (const group of view.search({ query: arg, drawOptions: { color: prefs.ink ? 'black' : '#48785e', width: 2 } })) {

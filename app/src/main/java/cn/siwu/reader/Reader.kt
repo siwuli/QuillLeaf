@@ -182,6 +182,7 @@ fun Reader(
     val context = LocalContext.current
     val fontStore = remember { FontStore(context) }
     val screen = LocalScreen.current
+    val keySettings = LocalKeySettings.current
     val ink = config.getBoolean("ink")
     var view by remember { mutableStateOf<WebView?>(null) }
     var panel by rememberSaveable { mutableStateOf("") }
@@ -331,15 +332,12 @@ fun Reader(
                 place = msg.getJSONObject("value")
                 if (place.optBoolean("save")) {
                     val section = place.str("section")
-                    view?.let {
-                        screen.completed(
-                            it, b.key + ":" + section + ":" + place.str("page"),
-                            place.optBoolean("chapterChanged"), place.optBoolean("picture")
-                        )
-                    }
                     db.put("anchor:" + b.key, place)
                     db.save(b, Position.parse(place))
                 }
+            }
+            "turned" -> msg.optJSONObject("value")?.let {
+                if (it.optBoolean("changed")) screen.completedTurn(view, it.optBoolean("chapterChanged"), it.optBoolean("picture"))
             }
             "interaction" -> msg.optJSONObject("value")?.let {
                 if (interaction.accept(it) && it.str("phase")=="idle") (view as? ReadingWebView)?.finishSelection()
@@ -369,15 +367,8 @@ fun Reader(
     val controller = remember(window) { WindowCompat.getInsetsController(window, window.decorView) }
 
     DisposableEffect(Unit) {
-        val original = window.callback
-        val callback = object : android.view.Window.Callback by original {
-            override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-                activity.handleTurn(event) || original.dispatchKeyEvent(event)
-        }
-        window.callback = callback
         onDispose {
-            activity.turnKey = null
-            if (window.callback === callback) window.callback = original
+            activity.readerKeySession = null
             controller.show(WindowInsetsCompat.Type.systemBars())
             window.attributes = window.attributes.apply { screenBrightness = -1f }
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -393,12 +384,17 @@ fun Reader(
     LaunchedEffect(engineConfig, loading) {
         if (!loading) command("config", engineConfig)
     }
-    LaunchedEffect(live, panel, interaction.busy, removal) {
+    LaunchedEffect(live, panel, interaction.busy, removal, loading, error, keySettings.volumeOverride) {
         val light = live.getInt("light")
         window.attributes = window.attributes.apply {
             screenBrightness = if (light < 0) -1f else light.coerceAtLeast(2) / 100f
         }
-        activity.turnKey = if (live.getBoolean("keys") && panel == "" && !interaction.busy && removal==null) ({ forward -> command("turn", forward) }) else null
+        activity.readerKeySession = if (!loading && error.isEmpty() && panel == "" && !interaction.busy && removal == null)
+            ReaderKeySession(
+                { forward -> command("turn", forward) },
+                allowDpad = !live.getBoolean("scroll"),
+                volumeEnabled = keySettings.volumeEnabled(screen.recognizedEreader, live.getBoolean("keys")),
+            ) else null
     }
     LaunchedEffect(showStatus, showNav, darkTone) {
         controller.isAppearanceLightStatusBars = !darkTone

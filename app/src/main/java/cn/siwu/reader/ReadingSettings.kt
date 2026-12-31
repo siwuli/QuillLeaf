@@ -143,7 +143,10 @@ fun ReadingSettingsFlow(
     val context = LocalContext.current
     val fontStore = remember { FontStore(context) }
     val tick by db.changes.collectAsState()
-    val ink = LocalScreen.current.ink
+    val screen = LocalScreen.current
+    val ink = screen.ink
+    val eink = screen.eink
+    val keySettings = LocalKeySettings.current
     var route by rememberSaveable { mutableStateOf(startRoute) }
     var stack by remember { mutableStateOf(listOf<String>()) }
     var confirmReset by remember { mutableStateOf(false) }
@@ -177,6 +180,7 @@ fun ReadingSettingsFlow(
     val reverse = config.getBoolean("reverse")
     val oneHand = config.getBoolean("oneHand")
     val keys = config.getBoolean("keys")
+    val volumeOn = keySettings.volumeEnabled(screen.recognizedEreader, keys)
     val statusBar = config.getBoolean("statusBar")
     val navBar = config.getBoolean("navBar")
     val orientation = config.getInt("orientation")
@@ -188,11 +192,11 @@ fun ReadingSettingsFlow(
             SettingsCard {
                 GroupEntry("排版", "字号 $size · ${weightName(weight)}", Icons.Outlined.TextFields) { go("group:typography") }
                 SettingDivider()
-                GroupEntry("显示", "${themeName(tone)} · ${if (scroll && !ink) "滚动" else "分页"}", Icons.Outlined.Palette) { go("group:display") }
+                GroupEntry("显示", "${themeName(tone)} · ${if (scroll) "滚动" else "分页"}", Icons.Outlined.Palette) { go("group:display") }
                 SettingDivider()
                 GroupEntry("操作", "触区 $zone% · ${if (reverse) "反向" else "默认"}", Icons.Outlined.TouchApp) { go("group:operations") }
                 SettingDivider()
-                GroupEntry("阅读设备", "${orientationName(orientation)} · ${if (ink) "水墨" else "彩色"}", Icons.Outlined.Devices) { go("group:device") }
+                GroupEntry("阅读设备", "${orientationName(orientation)} · ${if (eink) "墨水屏优化" else "普通显示"}${if (ink) " · 单色" else ""}", Icons.Outlined.Devices) { go("group:device") }
                 SettingDivider()
                 GroupEntry("同步与存储", if (db.get("davOn") == "1") db.get("davStatus").ifBlank { "WebDAV 已开启" } else "WebDAV 未开启", Icons.Outlined.CloudSync) { go("group:sync") }
             }
@@ -228,8 +232,8 @@ fun ReadingSettingsFlow(
                 }
                 SettingDivider()
                 ChoiceSettingRow(
-                    "翻页方式", if (ink) listOf("分页") else listOf("分页", "连续滚动"),
-                    if (ink) 0 else if (scroll) 1 else 0, enabled = !ink
+                    "翻页方式", listOf("分页", "连续滚动"),
+                    if (scroll) 1 else 0
                 ) { if (it == 1) change("scroll", true) else change("scroll", false) }
                 SettingDivider()
                 SwitchRow("顶部章节", topBar) { change("topBar", it) }
@@ -252,7 +256,10 @@ fun ReadingSettingsFlow(
                 SettingDivider()
                 SwitchRow("单手翻页", oneHand) { change("oneHand", it) }
                 SettingDivider()
-                SwitchRow("音量键翻页", keys) { change("keys", it) }
+                SwitchRow("音量键翻页", volumeOn) {
+                    keySettings.setVolume(it)
+                    change("keys", it)
+                }
             }
         }
 
@@ -267,6 +274,19 @@ fun ReadingSettingsFlow(
                 SwitchRow("阅读时常亮", keepAwake) { change("keepAwake", it) }
             }
             DeviceControls()
+            SettingsCard {
+                SettingRow("实体按键", "翻页、反转、学习", onClick = { go("keys") })
+                SettingDivider()
+                SettingRow("设备诊断", "Build 信息与原始按键", onClick = { go("diagnostics") })
+            }
+        }
+
+        "keys" -> SettingsScaffold("实体按键", ::goBack) {
+            KeyControls()
+        }
+
+        "diagnostics" -> SettingsScaffold("设备诊断", ::goBack) {
+            DeviceDiagnostics()
         }
 
         "group:sync" -> SettingsScaffold("同步与存储", ::goBack) {

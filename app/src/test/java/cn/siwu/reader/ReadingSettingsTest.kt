@@ -48,6 +48,22 @@ class ReadingSettingsTest {
         assertFalse(reset.getBoolean("scroll"))
     }
 
+    @Test fun deviceFieldsAreDroppedAndColorPreferencesSurviveMigration() {
+        val old = JSONObject()
+            .put("tone", 3).put("size", 22).put("height", 21).put("keys", true).put("reverse", true)
+            .put("ink", true).put("eink", true).put("monochrome", true)
+            .put("mode", 1).put("interval", 5).put("chapter", true).put("picture", true)
+        val migrated = settings(old)
+        assertEquals(3, migrated.getInt("tone"))
+        assertEquals(22, migrated.getInt("size"))
+        assertEquals(21, migrated.getInt("height"))
+        assertTrue(migrated.getBoolean("keys"))
+        assertTrue(migrated.getBoolean("reverse"))
+        for (local in listOf("ink", "eink", "monochrome", "mode", "interval", "chapter", "picture"))
+            assertFalse(local, migrated.has(local))
+        assertFalse(defaultMonochrome(null))
+    }
+
     @Test fun allReadingPreferencesAreClamped() {
         val value = settings(JSONObject("""{"tone":99,"font":9,"size":200,"height":1,"space":99,"edge":2,"zone":90,"light":500,"weight":9,"orientation":99}"""))
         assertEquals(4, value.getInt("tone"))

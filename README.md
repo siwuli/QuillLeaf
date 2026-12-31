@@ -2,7 +2,7 @@
 
 QuillLeaf 是一款面向 Android 的简体中文 EPUB 阅读器。应用展示名在所有语言和启动器中统一为英文 **QuillLeaf**，界面文案保持简体中文。它不内置账号、远程书库或任何书籍：阅读内容来自用户自行导入的 EPUB，或来自用户主动连接的自托管 Grimmory 书库。
 
-本仓库是 **1.0.0-rc1 开放源代码候选**（versionCode 9）。仓库只提供源码和可复现的本地验证工具，不随附 APK、签名密钥或正式发行版本。`assembleRelease` 生成的正式包目前未签名。
+本仓库是 **1.0.0-rc2 开放源代码候选**（versionCode 10）。仓库只提供源码和可复现的本地验证工具，不随附 APK、签名密钥或正式发行版本。`assembleRelease` 生成的正式包目前未签名。
 
 ## 主要功能与范围
 
@@ -11,7 +11,7 @@ QuillLeaf 是一款面向 Android 的简体中文 EPUB 阅读器。应用展示�
 - **离线书库**：仅下载主文件为 EPUB 的卷，每批最多 10 卷；下载可暂停、失败可重试，已完成的卷在「离线」中单独列出。
 - **阅读与批注**：支持分页与滚动、竖排、Ruby、脚注、目录、书签、搜索、进度和多套排版设置；支持选区复制、高亮、划线、笔记、取消，以及已有标记的样式、颜色、笔记、移除和撤销。
 - **可选 WebDAV 同步**：仅在你填写一个已存在的 HTTPS 目录和应用密码后启用；默认只同步排版设置，位置、书签和摘录另需显式选择。
-- **水墨屏与实体键**：提供黑白分页、关闭动画、触区与按键映射等通用设置；硬件厂商刷新能力取决于设备接口，详见下文限制。
+- **墨水屏与实体键**：墨水屏优化默认保留纸色、文字、插图与高亮颜色；需要纯黑白时单独开启「单色显示」。实体键支持翻页、方向反转、学习与清除；只有精确匹配的已知设备才尝试专用接口，详见下文限制。
 
 项目标识和本地数据兼容性继续使用 `cn.siwu.reader`；调试候选的 applicationId 为 `cn.siwu.reader.candidate`。应用没有内置的 Grimmory 账号、服务器地址、共享书库或示例书籍，Grimmory、WebDAV、字体下载等访问都由用户配置或触发。
 
@@ -34,9 +34,12 @@ QuillLeaf 是一款面向 Android 的简体中文 EPUB 阅读器。应用展示�
 - 点击已有的持久标记，可修改样式、颜色或笔记，也可以移除该标记并撤销。
 - 底栏提供目录、书签、搜索、进度和排版。页码表示**当前章**按屏幕排出的页数；百分比由阅读引擎按全书内容估算，不是逐字精确计数。
 
-### 4. 排版
+### 4. 排版、墨水屏优化与实体键
 
-「排版」可调整纸色、字体、字重、字号、行高、段距、边距、滚动、竖排和屏幕亮度。水墨模式优先黑白分页并关闭翻页动画；还可以调整两侧触控区域、交换左右方向，或启用音量键和 Page Up/Down。实体键只在阅读页工具栏收起时处理。
+「排版」可调整纸色、字体、字重、字号、行高、段距、边距、滚动、竖排和屏幕亮度，并可调整两侧触控区域。
+
+- **颜色默认保留**：墨水屏优化只控制动画、刷新提示与按完成翻页计数等性能行为，不改变纸色、文字、插图或高亮颜色；开启后仍可切换分页/滚动。「单色显示」是独立选项，旧设置缺少该项时默认关闭；只有显式开启才转为黑白。使用可用硬件接口时，按真实完成翻页计数（默认阈值 10 页）；边界空翻、滚动、重排、跳转、面板、选区/取消及过期回调不计数。
+- **实体键**：在「设置 → 阅读设备」中可开关实体键、反转方向、学习上/下页实体键或清除学习键。阅读会话中 Page Up/Down 可翻页，分页模式的左/右方向键可翻页；音量键仅在「音量键翻页」有效开启时接管。总开关关闭时不截获翻页键。重复按下只算一次，失焦、暂停和销毁时清空按下状态；学习只接受可学习的导航或厂商键，不接受系统、打字、媒体或音量键，并按本机 Build 身份与物理键编码保存，不参与同步。
 
 ### 5. 可选 WebDAV 同步
 
@@ -49,10 +52,11 @@ QuillLeaf 是一款面向 Android 的简体中文 EPUB 阅读器。应用展示�
 ## 设备与已知限制
 
 - 最低 Android 9（API 28），目标 API 35，使用 Android SDK 36 编译。
-- **实体水墨屏硬件刷新未在公开环境中实测。** 没有检测到专用硬件接口时，设置页会显示通用的「10 页全刷参数」说明，但不会执行硬件全刷；只有检测到 BOOX 专用接口时才调用相应的 `full()` 路径。通用模式不等同于任何厂商的硬件刷新。其他品牌电子纸设备可能仍有残影、触控或刷新差异。
+- **实体水墨屏与 R3 真机未在公开环境中验证。** 公开验证只包含 JVM 单测、浏览器合成回归、构建与静态审计，不能证明实体电子纸的残影/刷新效果，也不能证明 R3 上 `sendOneFullFrame` 的真实行为。设置页的「社区接口已检测（待真机验证）」只是接口探测状态，不是硬件全刷可用的结论；不要将普通设备或合成测试结果当作实体水墨屏验收。
+- **社区 R3（iFlytek R3 / 起点）仅按精确 Build 四元组识别**：必须同时满足 `MANUFACTURER=iflytek`、`MODEL=iflytek ebook r3`、`DEVICE=xf-r3`、`PRODUCT=xf-r3`（去除首尾空白、忽略大小写）；不按品牌、营销型号、分辨率或子串泛化到其他 iFlytek 设备。识别后仅通过 `Class.forName("android.os.EinkManager")` 与公开的 `getMethod("sendOneFullFrame")` 尝试调用，不使用 `setAccessible`、隐藏 API 绕过或 sysfs；返回 `Boolean false` 视为失败并停用适配器。BOOX 原有路径保留；其他设备不猜测硬件能力，交由系统管理。
 - 当前界面只有简体中文。应用展示名固定为 QuillLeaf，不随系统语言改变；这不会改变包名、数据库或已保存的阅读数据。
 - 不支持 DRM 加密 EPUB、OIDC 登录或多版本子文件（multiple rendition）。Grimmory 3.7.0 以外的版本、其他 WebDAV 服务端实现和真实账号环境未作公开承诺。
-- 公开验证只包含 JVM 单元测试、浏览器合成 EPUB 排版/批注/CSP 回归、Lint、两种构建和 APK 静态审计；不包含真实电子纸设备、真实 Grimmory 或真实 WebDAV 服务。合成页、模拟环境或 LCD 设备的结果不能替代实体水墨屏验收。
+- 公开验证只包含 JVM 单元测试（61 项）、浏览器合成 EPUB 排版/批注/CSP/保色回归、Lint、两种构建和 APK 静态审计；不包含实体电子纸/R3 真机、真实 Grimmory 或真实 WebDAV 服务。合成页、普通设备或 LCD 的结果不能替代实体水墨屏验收。
 - debug 候选携带 Android 调试证书，不是正式发行签名；release 构建未配置生产签名。debug 与 release 包名不同，发布前还需要独立制定正式签名、升级与备份验证流程。
 
 ## 从源码构建
@@ -73,8 +77,8 @@ macOS / Linux：
 
 第一次构建会从 Google Maven、Maven Central 与 Gradle 分发站点获取依赖。构建产物位于：
 
-- 调试候选：`app/build/outputs/apk/debug/app-debug.apk`，applicationId `cn.siwu.reader.candidate`，versionCode 9，versionName `1.0.0-rc1`，使用 Android 调试证书签名。
-- 正式候选：`app/build/outputs/apk/release/app-release-unsigned.apk`，applicationId `cn.siwu.reader`，versionCode 9，versionName `1.0.0`，未签名。
+- 调试候选：`app/build/outputs/apk/debug/app-debug.apk`，applicationId `cn.siwu.reader.candidate`，versionCode 10，versionName `1.0.0-rc2`，使用 Android 调试证书签名。
+- 正式候选：`app/build/outputs/apk/release/app-release-unsigned.apk`，applicationId `cn.siwu.reader`，versionCode 10，versionName `1.0.0`，未签名。
 
 debug 网络配置只为 `127.0.0.1` 放行明文流量，便于通过本机端口转发测试；其他明文服务不受支持。不要把调试包当作正式发行包，也不要把 debug 证书当作生产签名。
 
@@ -100,7 +104,7 @@ debug 网络配置只为 `127.0.0.1` 放行明文流量，便于通过本机端�
 .\gradlew.bat clean testDebugUnitTest lintDebug lintRelease
 ```
 
-单元测试覆盖卷序与筛选、登录地址边界、进度与 WebDAV/批注合并、分页布局、注释历史与交互状态等纯 JVM 逻辑；不能替代真机 UI 或真实服务器测试。
+当前 61 项 JVM 单测覆盖卷序与筛选、登录地址边界、进度与 WebDAV/批注合并、分页布局、注释历史与交互状态，以及保色/单色分离、R3 精确识别、完成翻页计数、实体键路由/去重/清理和旧设置迁移；不能替代真机 UI 或真实服务器测试。
 
 ### 离线浏览器回归
 
@@ -114,7 +118,7 @@ python tests/reader_browser.py --annotations
 
 默认启动 Chrome 通道。若只有 Edge，可在 PowerShell 中先执行 `$env:QUILLLEAF_BROWSER_CHANNEL = "msedge"` 再运行上述命令（macOS/Linux 使用 `QUILLLEAF_BROWSER_CHANNEL=msedge python ...`）。
 
-测试完全离线，使用 `tests/browser_fixture.py` 生成的三章合成 EPUB（原创测试文字与合成渐变图），不接触真实账号、真实书库或私人图片。脚本通过 `https://reader.invalid/` 提供本地静态资源、拦截并中止所有外部请求，检查分页留白/裁字、可变选区不误翻页、CFI 重排锚点、竖排/Ruby、批注交互及外部资源阻断；`--annotations` 运行批注回归。截图和临时结果只写入被忽略的 `build/core-qa/`，不应提交或发布。
+测试完全离线，使用 `tests/browser_fixture.py` 生成的三章合成 EPUB（原创测试文字与合成渐变图），不接触真实账号、真实书库或私人图片。脚本通过 `https://reader.invalid/` 提供本地静态资源、拦截并中止所有外部请求，检查分页留白/裁字、可变选区不误翻页、CFI 重排锚点、竖排/Ruby、外部资源阻断，以及墨水屏保色、显式单色、减少动画和仅真实完成翻页计数的行为；`--annotations` 运行批注回归。截图和临时结果只写入被忽略的 `build/core-qa/`，不应提交或发布。
 
 ### 可选 ADB 辅助工具
 
@@ -134,13 +138,13 @@ python tests/device_harness.py --serial <设备序列号> --adb <adb可执行文
 调试候选（未压缩资源布局）：
 
 ```powershell
-python tests/check_apk.py --mode art-free --apk app/build/outputs/apk/debug/app-debug.apk --expect-package cn.siwu.reader.candidate --expect-version-code 9 --expect-version-name 1.0.0-rc1 --expect-debug-signer --expect-min-sdk 28 --expect-target-sdk 35 --forbid-label Featherbook --forbid-label 羽书 --forbid-resource-text Featherbook --forbid-resource-text 羽书
+python tests/check_apk.py --mode art-free --apk app/build/outputs/apk/debug/app-debug.apk --expect-package cn.siwu.reader.candidate --expect-version-code 10 --expect-version-name 1.0.0-rc2 --expect-debug-signer --expect-min-sdk 28 --expect-target-sdk 35 --forbid-label Featherbook --forbid-label 羽书 --forbid-resource-text Featherbook --forbid-resource-text 羽书
 ```
 
 正式候选（release 资源名称会缩短，并跳过签名校验）：
 
 ```powershell
-python tests/check_apk.py --mode art-free --allow-optimized-resources --skip-signing --apk app/build/outputs/apk/release/app-release-unsigned.apk --expect-package cn.siwu.reader --expect-version-code 9 --expect-version-name 1.0.0 --expect-min-sdk 28 --expect-target-sdk 35 --forbid-label Featherbook --forbid-label 羽书 --forbid-resource-text Featherbook --forbid-resource-text 羽书
+python tests/check_apk.py --mode art-free --allow-optimized-resources --skip-signing --apk app/build/outputs/apk/release/app-release-unsigned.apk --expect-package cn.siwu.reader --expect-version-code 10 --expect-version-name 1.0.0 --expect-min-sdk 28 --expect-target-sdk 35 --forbid-label Featherbook --forbid-label 羽书 --forbid-resource-text Featherbook --forbid-resource-text 羽书
 ```
 
 两者都会检查包名、版本、双语标签、启动器资源、SDK 范围和私用图标标记；调试候选还会核对 v2 调试签名与原创矢量资源。`--mode personal --private-source <本地方形 PNG> --expect-private-px <像素>` 可用于本机核对显式传入的调试图标，但成果不应发布。

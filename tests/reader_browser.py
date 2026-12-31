@@ -39,7 +39,7 @@ def route(r):
     if assets not in file.parents or not file.is_file(): return r.abort()
     r.fulfill(path=file, content_type={'.js':'text/javascript','.html':'text/html; charset=utf-8','.otf':'font/otf'}.get(file.suffix,'application/octet-stream'))
 
-cfg = dict(ink=False,tone=0,size=20,height=18,space=0,font=0,bold=False,weight=0,
+cfg = dict(ink=False,eink=False,tone=0,size=20,height=18,space=0,font=0,bold=False,weight=0,
            vertical=False,scroll=False,edge=20,topMargin=8,bottomMargin=8,zone=30)
 def until(page,predicate,timeout):
     for _ in range(timeout//40):
@@ -285,6 +285,143 @@ def exercise(page):
     print('20 varied selections + cancel, hit, edit, remove, restore, reflow anchor, resize and restart passed')
     print('vertical ruby selection/underline and untrusted EPUB resource blocking passed')
 
+def eink_checks(page):
+    page.set_viewport_size(dict(width=360,height=578))
+    def styles():
+        return page.evaluate("""() => {
+            const view=document.querySelector('foliate-view'), r=view.renderer
+            const {doc}=r.getContents()[0], s=doc.defaultView.getComputedStyle(doc.body)
+            return {paper:getComputedStyle(document.body).backgroundColor, docBg:s.backgroundColor, text:s.color,
+                    animated:r.hasAttribute('animated'),
+                    filters:[...doc.querySelectorAll('img,svg')].map(el=>getComputedStyle(el).filter)}
+        }""")
+    start(page, dict(cfg))
+    normal=styles()
+    start(page, dict(cfg,eink=True))
+    color=styles()
+    assert color['paper']==normal['paper'] and color['docBg']==normal['docBg'] and color['text']==normal['text'], (normal,color)
+    assert all(f=='none' for f in color['filters']), color
+    assert normal['animated'] and not color['animated'], (normal,color)
+    page.screenshot(path=out/'eink-color-preserved.png')
+    start(page, dict(cfg,eink=True,ink=True))
+    mono=styles()
+    assert mono['docBg']=='rgb(255, 255, 255)' and mono['text']=='rgb(0, 0, 0)', mono
+    page.screenshot(path=out/'eink-monochrome-explicit.png')
+    start(page, dict(cfg,eink=True,ink=False))
+    page.evaluate("msgs.length=0")
+    command(page,'turn',True)
+    assert page.evaluate("msgs.filter(m=>m.type==='turned'&&m.value.changed).length")==1
+    before=page.evaluate("msgs.filter(m=>m.type==='turned').length")
+    command(page,'jump','c1.xhtml')
+    command(page,'config',dict(cfg,eink=True,ink=False,size=22))
+    page.wait_for_timeout(400)
+    assert page.evaluate("msgs.filter(m=>m.type==='turned').length")==before, page.evaluate('msgs.slice(-6)')
+    for _ in range(80):
+        if page.evaluate("document.querySelector('foliate-view').renderer.atEnd"): break
+        command(page,'turn',True)
+        page.wait_for_timeout(60)
+    count=page.evaluate("msgs.filter(m=>m.type==='turned').length")
+    command(page,'turn',True)
+    page.wait_for_timeout(100)
+    assert page.evaluate("msgs.filter(m=>m.type==='turned').length")==count
+
+    def turned_count():
+        return page.evaluate("msgs.filter(m=>m.type==='turned').length")
+    def delay_next(ms=220):
+        page.evaluate("""ms => {
+            const view=document.querySelector('foliate-view')
+            window.originalNext=view.next
+            view.next=async function(...args) {
+                const result=await window.originalNext.apply(this,args)
+                await new Promise(resolve=>setTimeout(resolve,ms))
+                return result
+            }
+        }""", ms)
+    def begin_pending_turn():
+        page.evaluate("() => { window.pendingTurn=reader('turn',true) }")
+        page.wait_for_timeout(40)
+    def finish_pending_turn():
+        page.evaluate("async () => { await window.pendingTurn }")
+        page.wait_for_timeout(80)
+    def select_text():
+        page.evaluate("""() => {
+            const doc=document.querySelector('foliate-view').renderer.getContents()[0].doc
+            const p=[...doc.querySelectorAll('p')].find(p=>p.textContent.length>100)
+            const text=p.firstChild, range=doc.createRange(), selection=doc.getSelection()
+            range.setStart(text,0); range.setEnd(text,20)
+            selection.removeAllRanges(); selection.addRange(range)
+        }""")
+    def fresh(eink=True):
+        start(page,dict(cfg,eink=eink))
+        page.evaluate("msgs.length=0")
+
+    # Scrolling navigation changes the location but is not a committed page turn.
+    start(page,dict(cfg,eink=True,scroll=True))
+    page.evaluate("msgs.length=0")
+    command(page,'turn',True)
+    page.wait_for_timeout(200)
+    assert turned_count()==0
+
+    # A callback that resolves successfully without committing another page is ignored.
+    fresh()
+    page.evaluate("""() => {
+        const view=document.querySelector('foliate-view')
+        view.next=async () => { await new Promise(resolve=>setTimeout(resolve,120)); return false }
+    }""")
+    command(page,'turn',True)
+    page.wait_for_timeout(150)
+    assert turned_count()==0
+
+    # A config reflow that starts during the turn makes that turn stale.
+    fresh()
+    delay_next()
+    begin_pending_turn()
+    command(page,'config',dict(cfg,eink=True,size=22))
+    finish_pending_turn()
+    page.wait_for_timeout(500)
+    assert turned_count()==0, page.evaluate("msgs.filter(m=>m.type==='turned')")
+
+    # A jump that starts during the turn invalidates the older next() callback.
+    fresh()
+    delay_next()
+    begin_pending_turn()
+    command(page,'jump','c2.xhtml')
+    finish_pending_turn()
+    assert turned_count()==0, page.evaluate("msgs.filter(m=>m.type==='turned')")
+
+    # Opening the reader panel locks/selections and invalidates an in-flight turn.
+    fresh()
+    delay_next()
+    begin_pending_turn()
+    command(page,'panel',True)
+    finish_pending_turn()
+    assert turned_count()==0, page.evaluate("msgs.filter(m=>m.type==='turned')")
+    command(page,'panel',False)
+
+    # An active text selection blocks the turn before it starts.
+    fresh()
+    select_text()
+    command(page,'turn',True)
+    page.wait_for_timeout(100)
+    assert turned_count()==0, page.evaluate("msgs.filter(m=>m.type==='turned')")
+    command(page,'clearSelection',True)
+
+    # Canceling a selection made during a turn still excludes that stale turn.
+    fresh()
+    delay_next()
+    begin_pending_turn()
+    select_text()
+    command(page,'clearSelection',True)
+    finish_pending_turn()
+    assert turned_count()==0, page.evaluate("msgs.filter(m=>m.type==='turned')")
+
+    # A normal completed turn still produces exactly one completed event.
+    fresh()
+    command(page,'turn',True)
+    page.wait_for_timeout(100)
+    assert turned_count()==1
+    print('eink color preservation, explicit monochrome, animation reduction and completed-turn accounting passed')
+
 if __name__=='__main__':
     with sync_playwright() as pw:
         browser=pw.chromium.launch(channel=os.environ.get("QUILLLEAF_BROWSER_CHANNEL", "chrome"),headless=True,args=["--disable-background-networking"])
@@ -297,7 +434,9 @@ if __name__=='__main__':
         page.on('console',lambda m:print(m.text) if m.type=='error' else None)
         import sys
         if "--annotations" in sys.argv: exercise(page)
-        else: run(page)
+        else:
+            run(page)
+            eink_checks(page)
         assert external_network==[], external_network
         print('external network requests: 0; blocked attempts:', len(external_attempts))
         browser.close()

@@ -35,6 +35,7 @@ import org.json.JSONArray
 import java.io.File
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.Window
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -47,23 +48,81 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.font.FontFamily
 import android.graphics.BitmapFactory
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 
 @OptIn(ExperimentalMaterial3Api::class)
 class MainActivity:ComponentActivity() {
-    var turnKey:((Boolean)->Unit)?=null
-    fun handleTurn(event:KeyEvent):Boolean {
-        val turn=turnKey ?: return false
-        val forward=when(event.keyCode) {
-            KeyEvent.KEYCODE_VOLUME_DOWN,KeyEvent.KEYCODE_PAGE_DOWN -> true
-            KeyEvent.KEYCODE_VOLUME_UP,KeyEvent.KEYCODE_PAGE_UP -> false
-            else -> return false
+    lateinit var keySettings:KeySettings
+    var readerKeySession:ReaderKeySession?=null
+    private val pressedKeys=KeyPressTracker()
+
+    private fun clearKeyState() {
+        pressedKeys.clear()
+        if(::keySettings.isInitialized) keySettings.stopCapture()
+    }
+
+    override fun onWindowFocusChanged(hasFocus:Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if(!hasFocus) clearKeyState()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        clearKeyState()
+    }
+
+    override fun onDestroy() {
+        clearKeyState()
+        super.onDestroy()
+    }
+
+    private fun handleHardwareKey(event:KeyEvent):Boolean {
+        val keys=keySettings
+        val code=event.keyCode
+        val press=PhysicalPress(event.deviceId,code,event.scanCode)
+        val cancelled=event.flags and KeyEvent.FLAG_CANCELED != 0
+        // Release/cancel cleanup must happen before session, capture or modifier early exits.
+        if(event.action==KeyEvent.ACTION_UP || cancelled) {
+            val owned=pressedKeys.isDown(press)
+            pressedKeys.release(press)
+            return owned
         }
-        if(event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0) turn(forward)
+        if(event.action==KeyEvent.ACTION_MULTIPLE) return pressedKeys.isDown(press)
+        if(event.action!=KeyEvent.ACTION_DOWN) return false
+        // Some remotes repeat DOWN with repeatCount=0; one physical press turns at most once.
+        if(pressedKeys.isDown(press)) return true
+        val capturing=keys.captureSlot!=null
+        val session=readerKeySession
+        if(!capturing && session==null) return false
+        if(event.repeatCount>0) return false
+        val modified=event.isCtrlPressed || event.isAltPressed || event.isMetaPressed || event.isShiftPressed
+        if(modified) return false
+        val device=event.device
+        val stroke=KeyStroke(code,event.scanCode,device?.vendorId?:0,device?.productId?:0)
+        if(capturing) {
+            val accepted=keys.capture(stroke)
+            if(accepted) pressedKeys.markDown(press)
+            return accepted
+        }
+        if(ViewCompat.getRootWindowInsets(window.decorView)?.isVisible(WindowInsetsCompat.Type.ime())==true) return false
+        val live=session?:return false
+        val action=routeKey(stroke,live.allowDpad,live.volumeEnabled,keys.enabled,keys.invert,keys.learned())
+        if(!action.handled) return false
+        pressedKeys.markDown(press)
+        action.forward?.let(live.onTurn)
         return true
     }
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        keySettings=KeySettings(applicationContext)
+        val original=window.callback
+        val callback=object:Window.Callback by original {
+            override fun dispatchKeyEvent(event:KeyEvent):Boolean =
+                handleHardwareKey(event) || original.dispatchKeyEvent(event)
+        }
+        window.callback=callback
         val prefs=getSharedPreferences("session",MODE_PRIVATE)
         setContent {
             var id by remember { mutableStateOf(prefs.getString("active",null)) }
@@ -84,7 +143,8 @@ class MainActivity:ComponentActivity() {
                 }
             }
             val ink=screen.ink
-            val config=remember(stored,ink){JSONObject(stored.toString()).put("ink",ink)}
+            val eink=screen.eink
+            val config=remember(stored,ink,eink){JSONObject(stored.toString()).put("ink",ink).put("eink",eink)}
             val dark=config.getInt("tone")==2 || config.getInt("tone")==4
             val colors=when {
                 ink->lightColorScheme(primary=Color.Black,onPrimary=Color.White,background=Color.White,surface=Color.White,onBackground=Color.Black,onSurface=Color.Black,onSurfaceVariant=Color.Black,outline=Color.Black,outlineVariant=Color(0xFFBDBDBD),secondaryContainer=Color.White,surfaceVariant=Color.White,surfaceContainerLow=Color.White,surfaceContainer=Color.White,surfaceContainerHigh=Color.White,surfaceContainerHighest=Color.White,surfaceContainerLowest=Color.White,error=Color.Black,secondary=Color.Black)
@@ -113,7 +173,8 @@ class MainActivity:ComponentActivity() {
                 LocalUiSize provides uiSize,
                 LocalMinimumInteractiveComponentSize provides minimumTouch,
                 LocalScreen provides screen,
-                LocalRippleConfiguration provides if(ink) null else LocalRippleConfiguration.current
+                LocalKeySettings provides this@MainActivity.keySettings,
+                LocalRippleConfiguration provides if(eink) null else LocalRippleConfiguration.current
             ) {
             MaterialTheme(colorScheme=colors) {
                 Surface(Modifier.fillMaxSize(),color=colors.background) {
