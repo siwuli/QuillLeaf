@@ -137,4 +137,27 @@ class SettingsFontTest {
         for (font in OFFICIAL_FONTS.filter { it.downloadUrl == null }) assertNull(font.expectedBytes)
         assertTrue(OFFICIAL_FONTS.filter { it.downloadUrl == null }.all { it.key.startsWith("source-han-") })
     }
+
+    @Test fun officialFontPreviewOnlyMatchesAnInstalledFont() {
+        val wenkai = OFFICIAL_FONTS.first { it.key == "lxgw-wenkai" }
+        val sourceHan = OFFICIAL_FONTS.first { it.key == "source-han-serif" }
+        val downloaded = FontMeta(
+            "a4aed9985a5916fb", "霞鹜文楷 Regular", "a4aed9985a5916fb.ttf", "ttf", 10,
+            "b".repeat(64), "download:lxgw-wenkai"
+        )
+        val imported = FontMeta(
+            "a4aed9985a5916fb", "霞鹜文楷 Regular", "a4aed9985a5916fb.ttf", "ttf", 10,
+            wenkai.expectedSha256!!, "import"
+        )
+        val unrelated = FontMeta(
+            "0123456789abcdef", "其他字体", "0123456789abcdef.ttf", "ttf", 10,
+            "c".repeat(64), "import"
+        )
+
+        assertNull(officialFontInstalled(wenkai, emptyList()))
+        assertEquals(downloaded, officialFontInstalled(wenkai, listOf(downloaded)))
+        assertEquals(imported, officialFontInstalled(wenkai, listOf(imported)))
+        assertNull(officialFontInstalled(wenkai, listOf(unrelated)))
+        assertNull(officialFontInstalled(sourceHan, listOf(unrelated, downloaded)))
+    }
 }

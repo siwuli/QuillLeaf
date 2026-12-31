@@ -126,6 +126,20 @@ val OFFICIAL_FONTS = listOf(
     )
 )
 
+const val FONT_PREVIEW_TEXT = "山川异域，风月同天  Aa 123"
+
+sealed interface FontPreviewState {
+    data object Loading : FontPreviewState
+    data class Ready(val family: FontFamily) : FontPreviewState
+    data object Unavailable : FontPreviewState
+}
+
+fun officialFontInstalled(remote: RemoteFont, installed: List<FontMeta>): FontMeta? =
+    installed.firstOrNull {
+        it.origin == "download:${remote.key}" ||
+            (remote.expectedSha256 != null && it.sha256.equals(remote.expectedSha256, ignoreCase = true))
+    }
+
 class FontImportException(message: String) : Exception(message)
 
 class FontStore(val ctx: Context) {
@@ -336,6 +350,24 @@ fun FontsPage(
     val handler = remember { Handler(Looper.getMainLooper()) }
     var version by remember { mutableStateOf(0) }
     val customFonts = remember(version) { store.list() }
+    val fontPreviews by produceState<Map<String, FontPreviewState>>(
+        initialValue = emptyMap(),
+        customFonts.map { Triple(it.id, it.sha256, store.file(it).lastModified()) }
+    ) {
+        value = customFonts.associate { it.id to FontPreviewState.Loading }
+        value = withContext(Dispatchers.IO) {
+            customFonts.associate { meta ->
+                val preview = runCatching { FontFamily(Typeface.createFromFile(store.file(meta))) }
+                    .fold(
+                        onSuccess = { FontPreviewState.Ready(it) },
+                        onFailure = { FontPreviewState.Unavailable }
+                    )
+                meta.id to preview
+            }
+        }
+    }
+    fun previewOf(meta: FontMeta): FontPreviewState =
+        fontPreviews[meta.id] ?: FontPreviewState.Loading
     var message by remember { mutableStateOf("") }
     var importing by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<FontMeta?>(null) }
@@ -473,6 +505,7 @@ fun FontsPage(
         SettingsCard {
             listOf("原书字体", "系统衬线", "系统黑体", "系统等宽").forEachIndexed { index, name ->
                 val selected = selectedId.isBlank() && config.optInt("font", 0) == index
+                val family = builtInFontFamily(index)
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 64.dp)
                         .selectable(selected = selected, role = Role.RadioButton) { chooseBuiltIn(index) }
@@ -480,10 +513,13 @@ fun FontsPage(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(name, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                         Text(
-                            "山川异域，风月同天  Aa 123", fontSize = 15.sp,
-                            fontFamily = builtInFontFamily(index), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            name, fontSize = 16.sp, fontWeight = FontWeight.Medium, fontFamily = family,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            FONT_PREVIEW_TEXT, fontSize = 15.sp,
+                            fontFamily = family, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -511,26 +547,39 @@ fun FontsPage(
             SettingsCard {
                 customFonts.forEachIndexed { index, meta ->
                     val selected = selectedId == meta.id
-                    val family = remember(meta.id, meta.file) {
-                        runCatching { FontFamily(Typeface.createFromFile(store.file(meta))) }.getOrDefault(FontFamily.Default)
-                    }
+                    val preview = previewOf(meta)
+                    val family = (preview as? FontPreviewState.Ready)?.family
                     Row(
                         Modifier.fillMaxWidth().clickable { chooseCustom(meta) }.padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(meta.name, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                Text(
+                                    meta.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, fontFamily = family,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+                                )
                                 if (selected) Icon(Icons.Outlined.CheckCircle, "使用中", Modifier.padding(start = 4.dp).size(20.dp), tint = MaterialTheme.colorScheme.primary)
                             }
                             Text(
                                 "${meta.format.uppercase()} · ${formatBytes(meta.bytes)} · ${if (meta.origin.startsWith("download:")) "官方下载" else "本机导入"}",
                                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Text(
-                                "山川异域，风月同天  Aa 123", fontSize = 15.sp, fontFamily = family,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            when (preview) {
+                                is FontPreviewState.Ready -> Text(
+                                    FONT_PREVIEW_TEXT, fontSize = 15.sp, fontFamily = preview.family,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                FontPreviewState.Loading -> Text(
+                                    "预览加载中…", fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                FontPreviewState.Unavailable -> Text(
+                                    "无法预览，请重新导入", fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                         IconButton(onClick = { pendingDelete = meta }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Outlined.Delete, "删除 ${meta.name}", tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -544,21 +593,39 @@ fun FontsPage(
         SettingsSectionLabel("免费开源字体")
         Text("仅在你点击后联网下载；字体文件不会上传到 WebDAV", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         OFFICIAL_FONTS.forEach { remote ->
-            val installed = customFonts.firstOrNull {
-                it.origin == "download:${remote.key}" || (remote.expectedSha256 != null && it.sha256.equals(remote.expectedSha256, ignoreCase = true))
-            }
+            val installed = officialFontInstalled(remote, customFonts)
+            val preview = installed?.let(::previewOf)
+            val family = (preview as? FontPreviewState.Ready)?.family
             SettingsCard {
-                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(remote.name, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                            Text("${remote.license} · ${remote.vendor}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                remote.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, fontFamily = family,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                            if (preview != null) when (preview) {
+                                is FontPreviewState.Ready -> Text(
+                                    FONT_PREVIEW_TEXT, fontSize = 15.sp, fontFamily = preview.family,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                FontPreviewState.Loading -> Text(
+                                    "预览加载中…", fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                FontPreviewState.Unavailable -> Text(
+                                    "无法预览", fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                         if (installed != null) {
                             if (selectedId == installed.id) Text("使用中", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
                             else CompactAction("应用", Icons.Outlined.CheckCircle, { chooseCustom(installed) })
-                        }
+                        } else Text("未安装", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    Text("${remote.license} · ${remote.vendor}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(remote.hint, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (remote.downloadUrl != null) {
                         if (busyKey == remote.key) {
