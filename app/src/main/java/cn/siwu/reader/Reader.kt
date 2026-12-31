@@ -115,7 +115,7 @@ class Messenger(private val view: WebView, private val receive: (String, JSONObj
 }
 
 @SuppressLint("SetJavaScriptEnabled")
-fun engine(ctx: Context, file: File, receive: (String, JSONObject) -> Unit): WebView = WebView(ctx).apply {
+fun engine(ctx: Context, file: File, receive: (String, JSONObject) -> Unit): WebView = ReadingWebView(ctx).apply {
     layoutParams = android.view.ViewGroup.LayoutParams(-1, -1)
     settings.javaScriptEnabled = true
     settings.allowFileAccess = false
@@ -139,7 +139,7 @@ fun engine(ctx: Context, file: File, receive: (String, JSONObject) -> Unit): Web
             val path = url.path.orEmpty().removePrefix("/")
             if (url.scheme == "https" && url.host == "reader.invalid" && r.method == "GET") {
                 if (path == "book.epub") return WebResourceResponse("application/epub+zip", null, file.inputStream())
-                if (path == "index.html" || path == "reader.js" || path.matches(Regex("foliate/(vendor/)?[a-z-]+[.]js"))) {
+                if (path == "index.html" || path == "reader.js" || path == "annotations.js" || path.matches(Regex("foliate/(vendor/)?[a-z-]+[.]js"))) {
                     runCatching {
                         return WebResourceResponse(if (path.endsWith("js")) "text/javascript" else "text/html", "utf-8", ctx.assets.open(path))
                     }
@@ -192,8 +192,10 @@ fun Reader(
     var place by remember { mutableStateOf(initial.json()) }
     var toc by remember { mutableStateOf(JSONArray()) }
     var results by remember { mutableStateOf(JSONArray()) }
-    var marks by remember { mutableStateOf(db.list("marks:" + b.key)) }
-    var selection by remember { mutableStateOf<JSONObject?>(null) }
+    var marks by remember { mutableStateOf(JSONArray(db.list("marks:" + b.key).objects().map { identified(b.key,it) })) }
+    val interaction = remember { ReaderInteraction() }
+    var undo by remember { mutableStateOf<JSONObject?>(null) }
+    fun toast(message: String) = android.widget.Toast.makeText(context,message,android.widget.Toast.LENGTH_SHORT).show()
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
@@ -226,11 +228,17 @@ fun Reader(
             null
         )
     }
+    fun clearInteraction() {
+        interaction.reset()
+        command("clearSelection",true)
+        (view as? ReadingWebView)?.finishSelection()
+    }
     fun closePanels() {
         panel = ""
         backStack.value = emptyList()
     }
     fun open(next: String) {
+        if (interaction.busy) clearInteraction()
         backStack.value = backStack.value + panel
         if (next == "search") {
             searching = false
@@ -241,6 +249,10 @@ fun Reader(
     fun back() {
         if (removal != null) {
             removal = null
+            return
+        }
+        if (interaction.busy) {
+            clearInteraction()
             return
         }
         if (backStack.value.isNotEmpty()) {
@@ -257,10 +269,22 @@ fun Reader(
         }
     }
     fun changeMarks(items: List<JSONObject>) {
-        marks = JSONArray(items)
-        db.put("marks:" + b.key, marks)
+        val next = JSONArray(items.map { identified(b.key,it) })
+        db.put("marks:" + b.key, next)
+        marks = next
         if (db.get("davOn") == "1") db.schedule()
         command("marks", marks)
+    }
+    fun saveMark(mark:JSONObject) {
+        changeMarks(marks.objects().filterNot { it.str("id")==mark.str("id") } + mark)
+        undo = null
+        clearInteraction()
+    }
+    fun removeMark(mark:JSONObject) {
+        changeMarks(marks.objects().filterNot { it.str("id")==mark.str("id") })
+        undo = mark
+        removal = null
+        clearInteraction()
     }
     fun toggleBookmark() {
         val cfi = place.str("cfi")
@@ -286,7 +310,7 @@ fun Reader(
         when (type) {
             "boot" -> command(
                 "start",
-                JSONObject().put("config", engineConfig).put(
+                JSONObject().put("session",interaction.session).put("config", engineConfig).put(
                     "location", initial.json().apply {
                         val anchor = db.obj("anchor:" + b.key)
                         if (initial.cfi == anchor.str("cfi")) put("signature", anchor.str("signature")).put("page", anchor.str("page"))
@@ -311,7 +335,11 @@ fun Reader(
                     db.save(b, Position.parse(place))
                 }
             }
-            "selection" -> selection = msg.optJSONObject("value")
+            "interaction" -> msg.optJSONObject("value")?.let {
+                if (interaction.accept(it) && it.str("phase")=="idle") (view as? ReadingWebView)?.finishSelection()
+            }
+            "annotationError" -> toast("部分标记未能定位，请在划线列表中查看")
+            "selectionLimit" -> toast("选文过长，请分段选择")
             "toc" -> toc = msg.getJSONArray("value")
             "bar" -> if (panel == "") panel = "main" else if (panel != "advanced") closePanels()
             "results" -> {
@@ -329,6 +357,8 @@ fun Reader(
     }
 
     BackHandler { back() }
+    LaunchedEffect(panel,loading) { if (!loading) command("panel",panel.isNotEmpty()) }
+    LaunchedEffect(undo) { if (undo!=null) { delay(6000); undo=null } }
     val window = activity.window
     val controller = remember(window) { WindowCompat.getInsetsController(window, window.decorView) }
 
@@ -347,6 +377,7 @@ fun Reader(
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             view?.apply {
+                (this as? ReadingWebView)?.finishSelection()
                 stopLoading()
                 removeJavascriptInterface("Siwu")
                 destroy()
@@ -356,12 +387,12 @@ fun Reader(
     LaunchedEffect(engineConfig, loading) {
         if (!loading) command("config", engineConfig)
     }
-    LaunchedEffect(live, panel) {
+    LaunchedEffect(live, panel, interaction.busy, removal) {
         val light = live.getInt("light")
         window.attributes = window.attributes.apply {
             screenBrightness = if (light < 0) -1f else light.coerceAtLeast(2) / 100f
         }
-        activity.turnKey = if (live.getBoolean("keys") && panel == "") ({ forward -> command("turn", forward) }) else null
+        activity.turnKey = if (live.getBoolean("keys") && panel == "" && !interaction.busy && removal==null) ({ forward -> command("turn", forward) }) else null
     }
     LaunchedEffect(showStatus, showNav, darkTone) {
         controller.isAppearanceLightStatusBars = !darkTone
@@ -460,21 +491,16 @@ fun Reader(
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(
                 top = with(density) { layout.before.toDp() }, bottom = with(density) { layout.after.toDp() }
             )) {
-                val viewportHeight = maxHeight
                 AndroidView(
                     factory = { ctx -> engine(ctx, db.file(b), ::handle).also { view = it } },
                     modifier = Modifier.fillMaxSize()
                 )
                 if (loading) Text("正在排版…", Modifier.align(Alignment.Center))
-                if (immersive) selection?.let { mark ->
-                    val y = mark.optDouble("bottom", 0.5).toFloat().coerceIn(0f, 1f)
-                    val top = mark.optDouble("top", 0.5).toFloat().coerceIn(0f, 1f)
-                    val dy = if (y < .74f) viewportHeight * y + 34.dp else viewportHeight * top - 108.dp
-                    Button(
-                        { changeMarks(marks.objects() + mark); selection = null },
-                        Modifier.align(Alignment.TopCenter)
-                            .offset(y = dy.coerceIn(0.dp, (viewportHeight - 56.dp).coerceAtLeast(0.dp)))
-                    ) { Text("划线") }
+                if (immersive && removal==null) interaction.anchor?.let { rect ->
+                    AnnotationTools(b.key,rect,marks.objects(),ink,::saveMark,
+                        { if(it.str("note").isEmpty()) removeMark(it) else removal=it },
+                        { interaction.note(it); command("clearSelection",true); (view as? ReadingWebView)?.finishSelection() },
+                        ::clearInteraction)
                 }
             }
             if (showBottomInfo) {
@@ -762,6 +788,17 @@ fun Reader(
             }
         }
 
+        interaction.draft?.let { NoteEditor(it,::saveMark,::clearInteraction) }
+        if (!interaction.busy) undo?.let { deleted ->
+            Surface(Modifier.align(Alignment.BottomCenter).padding(bottom=panelBottom+12.dp)
+                .border(1.dp,MaterialTheme.colorScheme.outline,RoundedCornerShape(12.dp)),
+                shape=RoundedCornerShape(12.dp)) {
+                Row(Modifier.padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Text("已移除")
+                    TextButton({ saveMark(deleted) }) { Text("撤销") }
+                }
+            }
+        }
         removal?.let { target ->
             Surface(
                 Modifier.fillMaxWidth().align(Alignment.BottomCenter)
@@ -774,9 +811,9 @@ fun Reader(
                     Modifier.padding(horizontal = 14.dp, vertical = 8.dp).navigationBarsPadding(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(if (target.optBoolean("highlight")) "移除这条划线？" else "移除此书签？", Modifier.weight(1f))
+                    Text(if(target.str("note").isNotEmpty()) "移除划线和笔记？" else if (target.optBoolean("highlight")) "移除这条划线？" else "移除此书签？", Modifier.weight(1f))
                     TextButton({ removal = null }) { Text("取消") }
-                    TextButton({ changeMarks(marks.objects().filterNot { it === target }); removal = null }) { Text("移除") }
+                    TextButton({ removeMark(target) }) { Text("移除") }
                 }
             }
         }

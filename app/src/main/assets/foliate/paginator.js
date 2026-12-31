@@ -597,12 +597,12 @@ export class Paginator extends HTMLElement {
             }
         })
         const checkPointerSelection = debounce((range, sel) => {
-            if (!sel.rangeCount) return
+            if (!sel.rangeCount || sel.isCollapsed || sel.anchorNode?.ownerDocument !== this.#view?.document) return
             const selRange = sel.getRangeAt(0)
             const backward = selectionIsBackward(sel)
-            if (backward && selRange.compareBoundaryPoints(Range.START_TO_START, range) < 0)
+            if (backward && selRange.compareBoundaryPoints(Range.START_TO_START, range) < 0 && this.page > 1)
                 this.prev()
-            else if (!backward && selRange.compareBoundaryPoints(Range.END_TO_END, range) > 0)
+            else if (!backward && selRange.compareBoundaryPoints(Range.END_TO_END, range) > 0 && this.page < this.pages - 2)
                 this.next()
         }, 700)
         this.addEventListener('load', ({ detail: { doc } }) => {

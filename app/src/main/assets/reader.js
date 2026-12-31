@@ -1,5 +1,5 @@
 import './foliate/view.js'
-import { Overlayer } from './foliate/overlayer.js'
+import { annotationLayer } from './annotations.js'
 
 Map.groupBy ??= (xs, fn) => {
     let i = 0
@@ -20,7 +20,8 @@ Object.groupBy ??= (xs, fn) => {
 const send = (type, value) => Siwu.post(JSON.stringify({ type, value }))
 const view = document.createElement('foliate-view')
 document.body.append(view)
-let prefs, marks, ready = false, moved = false, selection, restoredPercent = null
+let prefs, ready = false, moved = false, restoredPercent = null
+const annotations = annotationLayer(view,send,()=>prefs,()=>{ moved=false; moveStartCfi='' })
 let previousSection = null, lastSection = 0, chapters = []
 let stableCfi = "", generation = 0
 let lastCfi = '', lastSave = '', moveStartCfi = '', reflow
@@ -69,6 +70,7 @@ const PAPER = [
 const WEIGHTS = [400, 500, 600, 700]
 
 const turn = async forward => {
+    if (annotations.locked()) return
     signal()
     return forward ? view.next() : view.prev()
 }
@@ -122,6 +124,7 @@ function paint() {
         a {text-decoration:underline}
     `)
     r.render?.()
+    annotations.redraw()
 }
 // Wait for the face used in the actual chapter. A second FontFace probe in
 // the outer window allocates another full CJK font without verifying the text.
@@ -171,6 +174,7 @@ function chapterAt(section) {
     return index
 }
 function tap(x, y) {
+    if (annotations.locked()) { annotations.clear(); return }
     if (prefs.oneHand && y < 0.38) {
         send('bar', true)
         return
@@ -199,7 +203,7 @@ function gestures(doc, index) {
         swiped = false
     }, true)
     doc.addEventListener('touchmove', e => {
-        if (!start) return
+        if (!start || annotations.locked()) return
         if (Math.abs(e.touches[0].screenX - start.screenX) > 9 || Math.abs(e.touches[0].screenY - start.screenY) > 9) {
             swiped = true
             signal()
@@ -220,26 +224,14 @@ function gestures(doc, index) {
         const frame = doc.defaultView.frameElement.getBoundingClientRect()
         tap((e.clientX + frame.left) / innerWidth, (e.clientY + frame.top) / innerHeight)
     })
-    doc.addEventListener('selectionchange', () => {
-        const s = doc.getSelection()
-        if (!s?.isCollapsed && s.rangeCount && s.toString().trim()) {
-            const rect = s.getRangeAt(0).getBoundingClientRect()
-            const fy = doc.defaultView.frameElement.getBoundingClientRect().top
-            selection = { top: (fy + rect.top) / innerHeight, bottom: (fy + rect.bottom) / innerHeight, name: s.toString().slice(0, 100), href: view.getCFI(index, s.getRangeAt(0)), highlight: true }
-            send('selection', selection)
-        } else send('selection', null)
-    })
 }
 view.addEventListener('click', e => { if (ready) tap(e.clientX / innerWidth, e.clientY / innerHeight) })
 view.addEventListener('load', e => {
     applyTextFace(e.detail.doc, selectedFamily())
+    annotations.attach(e.detail.doc, e.detail.index)
     gestures(e.detail.doc, e.detail.index)
 })
 view.addEventListener('external-link', e => e.preventDefault())
-view.addEventListener('draw-annotation', ({ detail: { draw } }) => draw(Overlayer.highlight, { color: prefs.ink ? 'gray' : '#e6b647' }))
-view.addEventListener('create-overlay', () => {
-    for (const m of marks) if (m.highlight) view.addAnnotation({ value: m.href })
-})
 view.addEventListener('relocate', ({ detail: d }) => {
     const r = view.renderer
     // Re-render/re-anchor and selection relocations are not user page turns.
@@ -256,7 +248,7 @@ view.addEventListener('relocate', ({ detail: d }) => {
     const name = d.tocItem?.label || '第 ' + ((d.section?.current ?? 0) + 1) + ' 章'
     const samePageTurn = !!moveStartCfi && d.cfi === moveStartCfi
     lastCfi = d.cfi
-    const save = ready && !reflow && moved && !!d.cfi && d.cfi !== lastSave && onRealPage && !samePageTurn
+    const save = ready && !reflow && !annotations.locked() && moved && !!d.cfi && d.cfi !== lastSave && onRealPage && !samePageTurn
     if (save) stableCfi = lastSave = d.cfi
     const signature = layoutSignature()
     const section = d.section?.current ?? lastSection ?? 0
@@ -279,9 +271,9 @@ view.addEventListener('relocate', ({ detail: d }) => {
 })
 window.addEventListener("error", e => console.error(e.message, e.error?.stack))
 const afterLayout = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-async function start({ config, location, bookmarks }) {
+async function start({ config, location, bookmarks, session }) {
     prefs = config
-    marks = bookmarks
+    annotations.init(session,bookmarks)
     const blob = await (await fetch('/book.epub')).blob()
     await view.open(new File([blob], 'book.epub', { type: 'application/epub+zip' }))
 
@@ -326,6 +318,7 @@ function cancelReflow() {
     reflow = null
 }
 function scheduleReflow(anchor) {
+    annotations.clear()
     moved = false
     const current = ++generation
     clearTimeout(reflow?.timer)
@@ -367,13 +360,14 @@ async function command(type, arg) {
         paint()
         return
     }
+    if (['turn','jump','fraction','chapter'].includes(type)) annotations.block(false)
     if (reflow && ['turn', 'jump', 'fraction', 'chapter'].includes(type)) {
         clearTimeout(reflow.timer)
         generation++
         reflow = null
     }
     if (type === 'turn') await turn(arg)
-    if (type === 'jump') { signal(); await view.goTo(arg) }
+    if (type === 'jump') { annotations.clear(); signal(); await view.goTo(arg) }
     if (type === 'fraction') { signal(); await view.goToFraction(Math.min(.999999, arg)) }
     if (type === 'chapter') {
         const current = chapterAt(lastSection ?? 0)
@@ -383,12 +377,9 @@ async function command(type, arg) {
             await view.goTo(target.href)
         }
     }
-    if (type === 'marks') {
-        for (const m of marks) if (m.highlight) await view.deleteAnnotation({ value: m.href })
-        marks = arg
-        for (const m of marks) if (m.highlight) await view.addAnnotation({ value: m.href })
-        for (const { doc } of view.renderer.getContents()) doc.getSelection()?.removeAllRanges()
-    }
+    if (type === 'marks') return annotations.update(arg)
+    if (type === 'clearSelection') return annotations.clear()
+    if (type === 'panel') return annotations.block(arg)
     if (type === 'search') {
         const found = []
         for await (const group of view.search({ query: arg, drawOptions: { color: prefs.ink ? 'black' : '#48785e', width: 2 } })) {

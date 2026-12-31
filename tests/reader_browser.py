@@ -31,11 +31,17 @@ def route(r):
 
 cfg = dict(ink=False,tone=0,size=20,height=18,space=0,font=0,bold=False,weight=0,
            vertical=False,scroll=False,edge=20,topMargin=8,bottomMargin=8,zone=30)
+def until(page,predicate,timeout):
+    for _ in range(timeout//40):
+        if page.evaluate(predicate): return
+        page.wait_for_timeout(40)
+    raise AssertionError((predicate,page.evaluate("msgs.slice(-3)")))
+
 def start(page, config=cfg, location=None, marks=None):
     page.goto(origin+'index.html')
-    page.wait_for_function("window.reader !== undefined",timeout=8000)
+    until(page,"window.reader !== undefined",timeout=8000)
     page.evaluate("arg => reader('start',arg)",dict(config=config,location=location or {},bookmarks=marks or [],session="fixture"))
-    page.wait_for_function("msgs.some(m=>m.type==='ready')",timeout=8000)
+    until(page,"msgs.some(m=>m.type==='ready')",timeout=8000)
 
 def command(page,key,arg):
     page.evaluate("([k,v])=>reader(k,v)",[key,arg])
@@ -85,6 +91,70 @@ def run(page):
         page.screenshot(path=out/f"{kind}.png")
     (out/'metrics.json').write_text(json.dumps(report,indent=2),encoding='utf8')
 
+def exercise(page):
+    page.set_viewport_size(dict(width=360,height=578))
+    start(page)
+    command(page,'turn',True)
+    page.wait_for_timeout(500)
+    page.evaluate("""() => {
+        const view=document.querySelector('foliate-view')
+        const doc=view.renderer.getContents()[0].doc
+        window.pick = (length=120) => {
+            const text=[...doc.querySelectorAll("p")].find(p=>p.textContent.length>1000).firstChild
+            const r=doc.createRange(), f=doc.defaultView.frameElement.getBoundingClientRect()
+            let i=0
+            for(;i<text.length-length;i++) {
+                r.setStart(text,i);r.setEnd(text,i+1)
+                const b=r.getBoundingClientRect()
+                if(b.width>0 && f.x+b.left>35 && f.x+b.right<330 && f.y+b.top>40 && f.y+b.bottom<450) break
+            }
+            r.setEnd(text,i+length)
+            const s=doc.getSelection()
+            s.removeAllRanges()
+            s.addRange(r)
+        }
+        window.hit = () => {
+            const {overlayer}=view.renderer.getContents()[0]
+            const b=overlayer.element.querySelector('rect')?.getBoundingClientRect()
+            if (!b) return false
+            return [b.left+5,b.top+.5]
+        }
+        window.overlayCount = () => view.renderer.getContents()[0].overlayer.element.children.length
+        msgs.length=0
+    }""")
+    for i in range(20):
+        page.evaluate("pick()")
+        until(page,"msgs.at(-1)?.value?.phase==='selection'",timeout=1800)
+        val=page.evaluate("msgs.at(-1).value")
+        assert len(val['text'])==120 and val['href'].startswith("epubcfi(")
+        command(page,'clearSelection',True)
+        assert page.evaluate("!document.querySelector('foliate-view').renderer.getContents()[0].doc.getSelection().toString()")
+    mark=dict(id='fixture-highlight',highlight=True,href=val['href'],style='highlight',color=1)
+    command(page,'marks',[mark])
+    until(page,"overlayCount()===1",timeout=1800)
+    page.mouse.click(*page.evaluate("hit()"))
+    assert page.evaluate("msgs.at(-1).value.phase==='annotation' && msgs.at(-1).value.ids[0]==='fixture-highlight'"), page.evaluate('msgs.slice(-2)')
+    page.screenshot(path=out/'marked.png')
+    command(page,'clearSelection',True)
+    mark.update(style='underline',color=2)
+    command(page,'marks',[mark])
+    assert page.evaluate("overlayCount()===1")
+    page.mouse.click(*page.evaluate("hit()"))
+    assert page.evaluate("msgs.at(-1).value.phase===\u0027annotation\u0027")
+    page.screenshot(path=out/'underline.png')
+    command(page,'clearSelection',True)
+    command(page,'marks',[])
+    assert page.evaluate("overlayCount()===0")
+    assert page.evaluate("!msgs.some(m=>m.type==='bar'||(m.type==='place'&&m.value.save))")
+    command(page,'marks',[mark])
+    assert page.evaluate("overlayCount()===1")
+    command(page,'config',dict(cfg,size=22))
+    page.wait_for_timeout(600)
+    assert page.evaluate("overlayCount()===1 && !msgs.some(m=>m.type==='place'&&m.value.save)")
+    start(page,marks=[mark])
+    until(page,"document.querySelector('foliate-view').renderer.getContents()[0].overlayer.element.children.length===1",timeout=2000)
+    print('20 selections + cancel, 120 characters, hit, edit, remove, restore, resize and restart passed')
+
 if __name__=='__main__':
     with sync_playwright() as pw:
         browser=pw.chromium.launch(channel=os.environ.get("QUILLLEAF_BROWSER_CHANNEL", "chrome"),headless=True,args=["--disable-background-networking"])
@@ -93,5 +163,7 @@ if __name__=='__main__':
         page.add_init_script("window.msgs=[];window.Siwu={post:s=>msgs.push(JSON.parse(s))}")
         page.on('pageerror',lambda e:print('error',e))
         page.on('console',lambda m:print(m.text) if m.type=='error' else None)
-        run(page)
+        import sys
+        if "--annotations" in sys.argv: exercise(page)
+        else: run(page)
         browser.close()
