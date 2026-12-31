@@ -347,7 +347,7 @@ fun Exception.explain()=when(this) {
                 val title=when {
                     prefs -> "设置"
                     group.isNotBlank() -> group
-                    section==0 -> "羽书"
+                    section==0 -> "QuillLeaf"
                     section==1 -> "书库"
                     else -> "离线"
                 }

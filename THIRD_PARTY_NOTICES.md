@@ -1,6 +1,6 @@
 # 第三方组件与许可声明 / Third-Party Notices
 
-本文件适用于羽书 / Featherbook 的公开源码与默认构建 APK，最后更新：2026-12-31。
+本文件适用于 QuillLeaf 的公开源码与默认构建 APK，最后更新：2026-12-31。
 
 项目自有代码按 [MIT License](LICENSE) 发布，Copyright (c) 2026 siwuli。下列第三方软件、vendored 代码与字体继续适用各自许可；本文件不改变、也不替代它们各自的许可。各上游组件的版权声明与许可文件应随其副本一并保留。
 
@@ -170,6 +170,7 @@
 - **Android Gradle Plugin 9.0.1、Kotlin Gradle/Compose 编译器插件 2.2.10**：Apache License 2.0，仅作构建工具使用。
 - **Android SDK 构建/平台工具、JDK**：由开发者环境提供，不随仓库分发。
 - **可选 `tests/check_apk.py` 的 Pillow 依赖**：仅本地运行个人图标检查时需要，不随项目分发；Pillow 使用 HPND（Historical Permission Notice and Disclaimer）许可，见 <https://python-pillow.org/>。
+- **可选 Python/浏览器回归工具链**：Python 3、Playwright（Apache-2.0）以及由开发者自行安装的 Chrome 或 Edge 浏览器，仅用于本地测试，不随仓库或 APK 分发。
 
 ## 4. 完整许可文本
 
