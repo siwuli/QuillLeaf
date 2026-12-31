@@ -160,22 +160,14 @@ fun ReadingSettingsFlow(
     }
     fun change(key: String, value: Any) =
         onChange(settings(JSONObject(config.toString()).put(key, value)))
-    fun changeWeight(index: Int) {
-        val safe = index.coerceIn(0, 3)
-        onChange(settings(JSONObject(config.toString()).put("weight", safe).put("bold", safe >= 3)))
-    }
 
     BackHandler(onBack = ::goBack)
 
     val tone = config.getInt("tone")
     val light = config.getInt("light")
     val size = config.getInt("size")
-    val height = config.getInt("height")
-    val space = config.getInt("space")
-    val edge = config.getInt("edge")
     val weight = config.getInt("weight")
     val scroll = config.getBoolean("scroll")
-    val vertical = config.getBoolean("vertical")
     val topBar = config.optBoolean("topBar", true)
     val footer = config.getBoolean("footer")
     val pageInfo = config.getBoolean("pageInfo")

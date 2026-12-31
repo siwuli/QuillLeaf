@@ -2,6 +2,7 @@ package cn.siwu.reader
 
 import android.content.Context
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.lifecycle.Lifecycle
@@ -9,16 +10,21 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.*
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
@@ -61,7 +67,8 @@ class MainActivity:ComponentActivity() {
         val prefs=getSharedPreferences("session",MODE_PRIVATE)
         setContent {
             var id by remember { mutableStateOf(prefs.getString("active",null)) }
-            var reading by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+            var reading by rememberSaveable { mutableStateOf<String?>(null) }
+            val libraryStates = rememberSaveableStateHolder()
             val db=id?.let {Store.of(this,it)}
             val screen=remember { ScreenPolicy(applicationContext) }
             var stored by remember(id) { mutableStateOf(settings(db?.obj("config") ?: JSONObject())) }
@@ -89,7 +96,9 @@ class MainActivity:ComponentActivity() {
                 db?.configure(stored)
             }
             fun session(newId:String?) {
+                val previous = id
                 reading=null
+                if(previous!=null && newId!=previous) libraryStates.removeState("library:$previous")
                 prefs.edit().putString("active",newId).apply()
                 id=newId
             }
@@ -114,11 +123,13 @@ class MainActivity:ComponentActivity() {
                             val book=remember(reading){Book(JSONObject(reading!!))}
                             val initial=remember(book){db.position(book)}
                             Reader(db,book,initial,config,::update){reading=null}
-                        } else Library(db,config,::update,{reading=it.raw.toString()},uiSize,::updateUiSize) {
-                            synchronized(Api::class.java){ db.vault.put(db.id,null) }
-                            db.vault.put("dav"+db.id,null)
-                            db.put("davOn",null)
-                            session(null)
+                        } else libraryStates.SaveableStateProvider("library:${db.id}") {
+                            Library(db,config,::update,{reading=it.raw.toString()},uiSize,::updateUiSize) {
+                                synchronized(Api::class.java){ db.vault.put(db.id,null) }
+                                db.vault.put("dav"+db.id,null)
+                                db.put("davOn",null)
+                                session(null)
+                            }
                         }
                     }
                 }
@@ -192,7 +203,7 @@ fun Exception.explain()=when(this) {
             }.getOrNull()
         }
     }
-    Box(Modifier.fillMaxWidth().aspectRatio(.705f).clip(RoundedCornerShape(5.dp))
+    Box(Modifier.fillMaxWidth().aspectRatio(.705f).clip(RoundedCornerShape(4.dp))
         .background(MaterialTheme.colorScheme.secondaryContainer).then(if(ink)Modifier.border(1.dp,Color.Black) else Modifier),contentAlignment=Alignment.Center) {
         val img=bitmap
         if(img!=null) Image(img.asImageBitmap(),b.title,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,
@@ -202,18 +213,25 @@ fun Exception.explain()=when(this) {
 }
 @Composable fun Library(db:Store,config:JSONObject,update:(JSONObject)->Unit,open:(Book)->Unit,uiSize:UiSize,onUiSize:(UiSize)->Unit,logout:()->Unit) {
     val ink=config.getBoolean("ink")
+    val touch=LocalUiSize.current.touch
+    val configuration=LocalConfiguration.current
+    val fontScale=LocalDensity.current.fontScale
+    val columns=remember(configuration.screenWidthDp,uiSize,fontScale){
+        libraryColumns(configuration.screenWidthDp.toFloat(),uiSize,fontScale)
+    }
     val scope=rememberCoroutineScope()
     val tick by db.changes.collectAsState()
     var books by remember { mutableStateOf(db.catalog()) }
-    var section by remember {mutableIntStateOf(0)}
-    var tab by remember {mutableIntStateOf(if(db.standalone) 1 else 0)}
-    var group by remember {mutableStateOf("")}
-    var query by remember {mutableStateOf("")}
+    var section by rememberSaveable {mutableStateOf(0)}
+    var tab by rememberSaveable {mutableStateOf(if(db.standalone) 1 else 0)}
+    var group by rememberSaveable {mutableStateOf("")}
+    var query by rememberSaveable {mutableStateOf("")}
     var msg by remember {mutableStateOf("")}
     var busy by remember {mutableStateOf(false)}
     var conflict by remember {mutableStateOf<Book?>(null)}
-    var prefs by remember {mutableStateOf(false)}
-    var settingsPage by remember {mutableStateOf("home")}
+    var prefs by rememberSaveable {mutableStateOf(false)}
+    var settingsPage by rememberSaveable {mutableStateOf("home")}
+    var initialLoad by rememberSaveable {mutableStateOf(false)}
     val picker=androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) {uri->
         if(uri!=null) scope.launch {
@@ -225,7 +243,8 @@ fun Exception.explain()=when(this) {
             } catch(e:Exception) {msg="无法导入，请检查 EPUB 的格式和大小"}
         }
     }
-    var offline by remember { mutableStateOf(false) }
+    var offline by rememberSaveable { mutableStateOf(false) }
+    // Download auto-open intent stays in memory; it is never restored across process death or account switches.
     var target by remember(db,section,tab,group,prefs,query) {mutableStateOf<String?>(null)}
     val activity=LocalActivity.current as? MainActivity
     DisposableEffect(activity,db,section,tab,group,prefs,query) {
@@ -243,10 +262,15 @@ fun Exception.explain()=when(this) {
             catch(e:Exception){offline=true;msg=e.explain()} finally {busy=false}
         }
     }
-    LaunchedEffect(db) { refresh();db.schedule();if(db.keys("queue:").isNotEmpty())db.schedule(true) }
+    LaunchedEffect(db) {
+        if(!initialLoad) { initialLoad=true; refresh() }
+        db.schedule()
+        if(db.keys("queue:").isNotEmpty()) db.schedule(true)
+    }
     fun read(b:Book) {
         if(!b.epub)return
         val state=db.status(b)
+        if(offline && state!="已下载") {msg="离线，该书尚未缓存";return}
         if(target==b.key && state.downloading()) {target=null;db.pause(b);return}
         target=b.key
         if(state!="已下载" && !state.downloading()) db.request(listOf(b))
@@ -298,7 +322,7 @@ fun Exception.explain()=when(this) {
             confirmButton={TextButton({db.resolve(b,false);conflict=null;open(b)}){Text("从服务器续读")}},
             dismissButton={TextButton({db.resolve(b,true);conflict=null;open(b)}){Text("保留本机")}})
     }
-    var filters by remember(section,group,prefs){mutableStateOf(false)}
+    var filters by rememberSaveable(section,group,prefs){mutableStateOf(false)}
     BackHandler(enabled=prefs||group!=""||section!=0) {
         when {prefs->{prefs=false;settingsPage="home"};group!=""->group="";filters->filters=false;else->section=0}
     }
@@ -309,15 +333,31 @@ fun Exception.explain()=when(this) {
             (group.isEmpty() || group in it.groups(tab)) }.sortedWith(volumeOrder)
     }
     val settingsSubpage=prefs&&settingsPage!="home"
+    val bannerText=when {
+        offline && msg.isNotBlank() -> "离线 · $msg"
+        offline -> "离线，仅显示已下载"
+        else -> msg
+    }
     Column(Modifier.fillMaxSize().then(if(settingsSubpage)Modifier else Modifier.safeDrawingPadding().padding(horizontal=18.dp))) {
         if(!settingsSubpage) {
-            Row(Modifier.fillMaxWidth().padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
-                if(group!="" || prefs) IconButton({if(prefs){prefs=false;settingsPage="home"}else group=""}){Icon(Icons.AutoMirrored.Outlined.ArrowBack,"返回")}
-                Text(if(prefs)"设置" else group.ifEmpty { sections[section] },Modifier.weight(1f),fontSize=25.sp,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
+            Row(Modifier.fillMaxWidth().heightIn(min=touch).padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
+                if(group!="" || prefs) IconButton({if(prefs){prefs=false;settingsPage="home"}else group=""},Modifier.size(touch)){
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack,"返回",Modifier.size(22.dp))
+                }
+                val title=when {
+                    prefs -> "设置"
+                    group.isNotBlank() -> group
+                    section==0 -> "QuillLeaf"
+                    section==1 -> "书库"
+                    else -> "离线"
+                }
+                Text(title,Modifier.weight(1f),fontSize=22.sp,lineHeight=28.sp,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
                 if(!prefs) {
-                    if(db.standalone) TextButton({picker.launch(arrayOf("application/epub+zip","application/octet-stream"))}) {Text("导入")}
-                    else IconButton({refresh()},enabled=!busy){Icon(Icons.Outlined.Refresh,if(busy)"更新中" else "刷新")}
-                    IconButton({prefs=true;settingsPage="home"}){Icon(Icons.Outlined.Settings,"设置")}
+                    if(db.standalone) TextButton({picker.launch(arrayOf("application/epub+zip","application/octet-stream"))},Modifier.heightIn(min=touch)) {Text("导入")}
+                    else IconButton({refresh()},Modifier.size(touch),enabled=!busy){
+                        Icon(Icons.Outlined.Refresh,if(busy)"更新中" else "刷新",Modifier.size(22.dp))
+                    }
+                    IconButton({prefs=true;settingsPage="home"},Modifier.size(touch)){Icon(Icons.Outlined.Settings,"设置",Modifier.size(22.dp))}
                 }
             }
         }
@@ -325,59 +365,116 @@ fun Exception.explain()=when(this) {
             SettingsPage(db,tick,books,config,update,logout,uiSize,onUiSize,settingsPage,{settingsPage=it})
             return@Column
         }
-        if(msg!="") Text(msg,Modifier.padding(vertical=5.dp),color=MaterialTheme.colorScheme.primary)
+        if(bannerText.isNotBlank()) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min=touch)
+                    .background(MaterialTheme.colorScheme.surfaceContainer,RoundedCornerShape(12.dp))
+                    .padding(start=12.dp,end=4.dp),
+                verticalAlignment=Alignment.CenterVertically
+            ) {
+                Text(
+                    bannerText, Modifier.weight(1f).padding(vertical=8.dp),
+                    fontSize=13.sp, color=MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines=2, overflow=TextOverflow.Ellipsis
+                )
+                if(offline) TextButton({refresh()},Modifier.heightIn(min=touch),enabled=!busy) {
+                    Text(if(busy)"重试中" else "重试",fontSize=13.sp)
+                }
+            }
+        }
         if(section==1 && group=="") {
-            OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),placeholder={Text("搜索书名、作者、分类")},singleLine=true,shape=RoundedCornerShape(16.dp))
-            Row(Modifier.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+            OutlinedTextField(query,{query=it;filters=false},Modifier.fillMaxWidth(),placeholder={Text("搜索书名、作者、分类")},singleLine=true,shape=RoundedCornerShape(12.dp))
+            Row(Modifier.padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) {
                     Choices(tabs.take(2),tab){tab=it;filters=false}
                 }
-                TextButton({filters=!filters}) {
-                    Icon(Icons.Outlined.Tune,"筛选",Modifier.size(19.dp))
-                    Text(if(tab>=2)tabs[tab] else "筛选",Modifier.padding(start=5.dp))
+                TextButton({filters=!filters},Modifier.heightIn(min=touch)) {
+                    Icon(Icons.Outlined.Tune,if(filters)"收起筛选" else "筛选",Modifier.size(22.dp))
+                    Text(if(tab>=2)tabs[tab] else if(filters)"收起" else "筛选",Modifier.padding(start=4.dp),fontSize=13.sp)
                 }
             }
             if(filters)Choices(tabs.drop(2),tab-2){tab=it+2;filters=false}
         }
-        if(section==2)Text("已用 %.2f MB".format(books.sumOf {db.file(it).length()}/1048576.0),Modifier.padding(bottom=12.dp))
+        if(section==2)Text("已用 %.2f MB".format(books.sumOf {db.file(it).length()}/1048576.0),Modifier.padding(bottom=8.dp),fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
         val grouping=section==1 && tab!=1 && group==""
         val groups=if(grouping||section==0)selected.flatMap {b->b.groups(if(section==0)0 else tab).map {it to b}}.groupBy({it.first},{it.second}) else emptyMap()
-        if(section==0) Home(db,books,groups,tick,offline,busy,target,Modifier.weight(1f),::read) {
-            tab=0;group=it;section=1;query=""
-        } else if(group.isNotEmpty() || section==2 && selected.isNotEmpty()) {
-            key(section,group) {Volumes(db,selected,tick,section==2,Modifier.weight(1f),::read)}
+        if(section==0) Home(
+            db=db,books=books,groups=groups,tick=tick,offline=offline,busy=busy,target=target,
+            columns=columns,modifier=Modifier.weight(1f),read=::read,
+            series={ tab=0;group=it;section=1;query="";filters=false },retry=::refresh
+        )
+        else if(group.isNotEmpty() || section==2 && selected.isNotEmpty()) {
+            key(section,group,offline) {Volumes(db,selected,tick,section==2,offline,Modifier.weight(1f),::read)}
         } else key(section,tab,group) {
-            LazyVerticalGrid(GridCells.Adaptive(98.dp),Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(13.dp),horizontalArrangement=Arrangement.spacedBy(13.dp)) {
+            val gridState=rememberLazyGridState()
+            LazyVerticalGrid(
+                columns=GridCells.Fixed(columns),state=gridState,modifier=Modifier.weight(1f),
+                verticalArrangement=Arrangement.spacedBy(12.dp),horizontalArrangement=Arrangement.spacedBy(12.dp)
+            ) {
                 items(groups.entries.toList()) { (name,volumes)->
-                    Column(Modifier.clickable {query="";section=1;group=name}) {
+                    Column(Modifier.clickable(onClickLabel="查看系列"){query="";section=1;group=name;filters=false}) {
                         Cover(db,volumes.first(),ink)
-                        Text(name,Modifier.padding(top=7.dp),fontWeight=FontWeight.Medium,maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=14.sp,lineHeight=19.sp)
-                        Text("${volumes.size} 卷",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(name,Modifier.padding(top=8.dp),fontWeight=FontWeight.Medium,maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=14.sp,lineHeight=19.sp)
+                        Text("${volumes.size} 卷",fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 if(!grouping) items(selected,key={it.key}) {b->
-                    val state=db.status(b)
+                    val realState=db.status(b)
+                    val state=if(offline && realState!="已下载") "未缓存" else realState
+                    val canRead=b.epub && (!offline || realState=="已下载")
                     Column {
-                        Column(Modifier.clickable {if(b.epub)read(b)}) {
+                        Column(Modifier.clickable(enabled=canRead,onClickLabel="阅读"){read(b)}) {
                             Cover(db,b,ink)
-                            Text(b.title,Modifier.padding(top=6.dp),fontSize=14.sp,lineHeight=19.sp,maxLines=2,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Medium)
-                            if(b.number!=null && !containsVolume(b.title,b.number))Text(b.volume,fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(b.title,Modifier.padding(top=8.dp),fontSize=15.sp,lineHeight=20.sp,maxLines=2,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Medium)
+                            if(b.number!=null && !containsVolume(b.title,b.number))Text(b.volume,fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            val statusText=when {
+                                !b.epub -> null
+                                state=="未缓存" -> "未缓存"
+                                state.downloading() || state=="继续下载" || state=="重试" -> state
+                                else -> null
+                            }
+                            if(statusText!=null)Text(
+                                statusText,Modifier.padding(top=2.dp),fontSize=12.sp,
+                                color=if(state=="未缓存") MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,maxLines=1
+                            )
                         }
-                        if(b.epub)DownloadAction(db,b,state,::read,true)
+                        if(b.epub)Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center){DownloadAction(db,b,state)}
                     }
                 }
-                if(!busy && (selected.isEmpty() || grouping && groups.isEmpty())) item(span={GridItemSpan(maxLineSpan)}) {Text(if(section==2)"暂无离线书籍" else if(books.isEmpty())"书库为空" else "没有匹配的书籍",Modifier.padding(vertical=24.dp))}
+                if(!busy && (selected.isEmpty() || grouping && groups.isEmpty())) item(span={GridItemSpan(maxLineSpan)}) {
+                    val emptyText=when {
+                        section==2 -> "暂无已下载书籍"
+                        query.isNotBlank() -> "搜索无结果"
+                        books.isEmpty() -> if(offline)"离线，尚未缓存书库" else "书库为空"
+                        grouping && groups.isEmpty() -> "暂无系列"
+                        group.isNotEmpty() -> "该系列暂无匹配书籍"
+                        else -> "没有匹配的书籍"
+                    }
+                    Column(Modifier.fillMaxWidth().padding(vertical=24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                        Text(emptyText,fontSize=15.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        if(offline || books.isEmpty() || (section==1 && selected.isEmpty() && query.isBlank() && group.isEmpty() && !grouping))
+                            CompactAction("重新加载",Icons.Outlined.Refresh,::refresh)
+                    }
+                }
             }
         }
         HorizontalDivider()
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceAround) {
             sections.forEachIndexed {i,title->
-                val color=if(i==section)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                Column(Modifier.weight(1f).clickable {target=null;section=i;group="";query=""}.padding(vertical=7.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-                    Box(Modifier.width(52.dp).height(28.dp).background(if(i==section)MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,RoundedCornerShape(18.dp)),contentAlignment=Alignment.Center) {
-                        Icon(listOf(Icons.Outlined.Home,Icons.Outlined.MenuBook,Icons.Outlined.Download)[i],null,Modifier.size(22.dp),tint=color)
+                val selectedTab=i==section
+                val color=if(selectedTab)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                Column(
+                    Modifier.weight(1f).heightIn(min=touch)
+                        .selectable(selected=selectedTab,role=Role.Tab){
+                            if(!selectedTab){target=null;section=i;group="";query="";filters=false}
+                        }.padding(vertical=6.dp),
+                    horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center
+                ) {
+                    Box(Modifier.width(52.dp).height(28.dp).background(if(selectedTab)MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,RoundedCornerShape(14.dp)),contentAlignment=Alignment.Center) {
+                        Icon(listOf(Icons.Outlined.Home,Icons.AutoMirrored.Outlined.MenuBook,Icons.Outlined.Download)[i],null,Modifier.size(22.dp),tint=color)
                     }
-                    Text(title,fontSize=12.sp,color=color,fontWeight=if(i==section)FontWeight.Bold else FontWeight.Normal)
+                    Text(title,Modifier.padding(top=2.dp),fontSize=12.sp,color=color,fontWeight=if(selectedTab)FontWeight.Bold else FontWeight.Normal)
+                    if(selectedTab)Box(Modifier.padding(top=3.dp).width(16.dp).height(2.dp).background(MaterialTheme.colorScheme.primary,RoundedCornerShape(1.dp)))
                 }
             }
         }

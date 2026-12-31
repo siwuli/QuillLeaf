@@ -456,6 +456,7 @@ fun FontsPage(
 ) {
     val context = LocalContext.current
     val store = remember { FontStore(context) }
+    val touch = LocalUiSize.current.touch
     val scope = rememberCoroutineScope()
     val uriHandler = LocalUriHandler.current
     val handler = remember { Handler(Looper.getMainLooper()) }
@@ -632,7 +633,7 @@ fun FontsPage(
                     else -> bundled[face] ?: FontPreviewState.Loading
                 }
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = if (sample == null) 48.dp else 68.dp)
+                    Modifier.fillMaxWidth().heightIn(min = if (sample == null) touch else touch + 20.dp)
                         .selectable(selected = selected, role = Role.RadioButton) { chooseBuiltIn(face.slot) }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -675,7 +676,8 @@ fun FontsPage(
                     val preview = previewOf(meta)
                     val family = (preview as? FontPreviewState.Ready)?.family
                     Row(
-                        Modifier.fillMaxWidth().clickable { chooseCustom(meta) }.padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                        Modifier.fillMaxWidth().selectable(selected = selected, role = Role.RadioButton) { chooseCustom(meta) }
+                            .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
@@ -706,8 +708,8 @@ fun FontsPage(
                                 )
                             }
                         }
-                        IconButton(onClick = { pendingDelete = meta }, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.Outlined.Delete, "删除 ${meta.name}", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        IconButton(onClick = { pendingDelete = meta }, modifier = Modifier.size(touch)) {
+                            Icon(Icons.Outlined.Delete, "删除 ${meta.name}", Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                     if (index < customFonts.lastIndex) SettingDivider()

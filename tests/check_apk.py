@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only checks for a built Featherbook APK.
+"""Read-only checks for a built QuillLeaf APK.
 
 This script embeds no local paths, signer fingerprint, package, or version.
 Expectations are supplied by the caller. It requires Python 3 and Android
@@ -92,8 +92,8 @@ def parse_args():
     parser.add_argument('--expect-package', required=True)
     parser.add_argument('--expect-version-code', required=True)
     parser.add_argument('--expect-version-name', required=True)
-    parser.add_argument('--expect-label', default='Featherbook')
-    parser.add_argument('--expect-label-zh-cn', default='羽书')
+    parser.add_argument('--expect-label', default='QuillLeaf')
+    parser.add_argument('--expect-label-zh-cn', default='QuillLeaf')
     parser.add_argument('--expect-min-sdk', type=int)
     parser.add_argument('--expect-target-sdk', type=int)
     parser.add_argument('--expect-sha256')
