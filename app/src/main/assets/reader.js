@@ -25,7 +25,7 @@ const annotations = annotationLayer(view,send,()=>prefs,()=>{ moved=false; moveS
 let previousSection = null, lastSection = 0, chapters = []
 let stableCfi = "", generation = 0, turnChain = Promise.resolve()
 // Non-turn navigation and reflows invalidate a turn that was already in flight.
-let navVersion = 0, navigationBusy = 0
+let navVersion = 0, barrierVersion = 0, navigationBusy = 0
 // A non-user layout relocation invalidates in-flight page turns, and the
 // logical startup location is reconciled after delayed layout settles.
 let layoutEpoch = 0, startupTarget = null, startupToken = 0
@@ -82,6 +82,7 @@ const performTurn = async forward => {
     if (annotations.locked()) return false
     const before = lastCfi
     const version = navVersion
+    const barrier = barrierVersion
     const epoch = layoutEpoch
     const currentGeneration = generation
     const wasReflow = !!reflow
@@ -91,7 +92,8 @@ const performTurn = async forward => {
     await afterLayout()
     const after = lastCfi
     const changed = !wasScrolling && !scrolling() && !wasReflow && !reflow &&
-        generation === currentGeneration && version === navVersion && epoch === layoutEpoch &&
+        generation === currentGeneration && version === navVersion && barrier === barrierVersion &&
+        epoch === layoutEpoch &&
         navigationBusy === 0 &&
         !annotations.locked() && !!after && !!before && after !== before
     if (changed) {
@@ -485,8 +487,8 @@ async function command(type, arg) {
         }
     }
     if (type === 'marks') return annotations.update(arg)
-    if (type === 'clearSelection') { navVersion++; return annotations.clear() }
-    if (type === 'panel') { navVersion++; return annotations.block(arg) }
+    if (type === 'clearSelection') { barrierVersion++; return annotations.clear() }
+    if (type === 'panel') { barrierVersion++; return annotations.block(arg) }
     if (type === 'search') {
         const found = []
         for await (const group of view.search({ query: arg, drawOptions: { color: prefs.ink ? 'black' : '#48785e', width: 2 } })) {

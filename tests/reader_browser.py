@@ -493,6 +493,10 @@ def anchor_checks(page):
     assert reopened['last']['page']==target_label, reopened
     assert reopened['turned']==0, reopened
 
+    # The native reader sends panel(false) when loading finishes. It is a turn
+    # barrier, not a user navigation, and must not invalidate startup recovery.
+    command(page,'panel',False)
+
     # A delayed layout anchor relocation moves the visible page and reports it
     # without committing. The startup target is then re-anchored after settling.
     marker=message_count(page)
