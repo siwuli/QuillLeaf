@@ -23,15 +23,18 @@ class SettingsFontTest {
         assertFalse(d.getBoolean("bold"))
         assertEquals(0, d.getInt("orientation"))
         assertEquals("", d.getString("fontId"))
+        assertTrue(d.getBoolean("topBar"))
         assertTrue(d.getBoolean("footer"))
         assertTrue(d.getBoolean("pageInfo"))
+        assertTrue(d.getBoolean("clock"))
+        assertTrue(d.getBoolean("battery"))
         for (key in listOf("scroll", "vertical", "keys", "reverse", "oneHand", "statusBar", "navBar", "keepAwake"))
             assertFalse(key, d.getBoolean(key))
         for (forbidden in listOf("ink", "fontUrl", "fontFormat", "uiSize", "book", "cfi", "anchor"))
             assertFalse(forbidden, d.has(forbidden))
         assertEquals(setOf("tone", "font", "size", "height", "space", "edge", "zone", "light", "weight", "bold",
             "orientation", "scroll", "vertical", "keys", "reverse", "oneHand", "statusBar", "navBar", "keepAwake",
-            "footer", "pageInfo", "fontId"), d.keys().asSequence().toSet())
+            "topBar", "footer", "pageInfo", "clock", "battery", "fontId"), d.keys().asSequence().toSet())
     }
 
     @Test fun legacyBoldAndThemeMigrateWithoutLosingMeaning() {
@@ -44,6 +47,27 @@ class SettingsFontTest {
         val explicitWeight = settings(JSONObject().put("weight", 1).put("bold", true))
         assertEquals(1, explicitWeight.getInt("weight"))
         assertFalse(explicitWeight.getBoolean("bold"))
+    }
+
+    @Test fun readerInfoBarsDefaultOnAndCanBeDisabledIndependently() {
+        val defaults = settings(JSONObject())
+        assertTrue(defaults.getBoolean("topBar"))
+        assertTrue(defaults.getBoolean("footer"))
+        assertTrue(defaults.getBoolean("pageInfo"))
+        assertTrue(defaults.getBoolean("clock"))
+        assertTrue(defaults.getBoolean("battery"))
+
+        val old = settings(JSONObject().put("footer", false).put("pageInfo", false))
+        assertTrue(old.getBoolean("topBar"))
+        assertFalse(old.getBoolean("footer"))
+        assertFalse(old.getBoolean("pageInfo"))
+        assertTrue(old.getBoolean("clock"))
+        assertTrue(old.getBoolean("battery"))
+
+        val off = settings(JSONObject().put("topBar", false).put("footer", false)
+            .put("pageInfo", false).put("clock", false).put("battery", false))
+        for (key in listOf("topBar", "footer", "pageInfo", "clock", "battery"))
+            assertFalse(key, off.getBoolean(key))
     }
 
     @Test fun synchronizedFontIdentifierIsValidatedAndDeviceFieldsAreDropped() {

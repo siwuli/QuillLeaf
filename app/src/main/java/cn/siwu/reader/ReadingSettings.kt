@@ -87,8 +87,11 @@ fun ReadingSettingsFlow(
     val weight = config.getInt("weight")
     val scroll = config.getBoolean("scroll")
     val vertical = config.getBoolean("vertical")
+    val topBar = config.optBoolean("topBar", true)
     val footer = config.getBoolean("footer")
     val pageInfo = config.getBoolean("pageInfo")
+    val clock = config.optBoolean("clock", true)
+    val battery = config.optBoolean("battery", true)
     val zone = config.getInt("zone")
     val reverse = config.getBoolean("reverse")
     val oneHand = config.getBoolean("oneHand")
@@ -177,9 +180,15 @@ fun ReadingSettingsFlow(
                     if (ink) 0 else if (scroll) 1 else 0, enabled = !ink
                 ) { if (it == 1) change("scroll", true) else change("scroll", false) }
                 SettingDivider()
-                SwitchRow("页脚", footer) { change("footer", it) }
+                SwitchRow("顶部章节", topBar) { change("topBar", it) }
+                SettingDivider()
+                SwitchRow("底部信息栏", footer) { change("footer", it) }
                 SettingDivider()
                 SwitchRow("页码与进度", pageInfo) { change("pageInfo", it) }
+                SettingDivider()
+                SwitchRow("时钟", clock) { change("clock", it) }
+                SettingDivider()
+                SwitchRow("电量", battery) { change("battery", it) }
             }
         }
 

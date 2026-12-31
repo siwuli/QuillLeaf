@@ -266,6 +266,24 @@ async function start({ config, location, bookmarks }) {
     ready = true
     send('ready', true)
 }
+function scheduleReflow(anchor) {
+    moved = false
+    const current = ++generation
+    clearTimeout(reflow?.timer)
+    reflow = { anchor }
+    reflow.timer = setTimeout(async () => {
+        if (current !== generation) return
+        try {
+            await preloadFont()
+            await waitDocumentFonts()
+            if (anchor) await view.goTo(anchor)
+            // Reflow itself is not a user move; sync markers so the next turn saves the new page.
+            if (current === generation && lastCfi) stableCfi = lastSave = lastCfi
+        } finally {
+            if (current === generation) { reflow = null; moved = false }
+        }
+    }, 85)
+}
 async function command(type, arg) {
     if (type === 'start') return start(arg)
     if (!ready) return
@@ -282,25 +300,10 @@ async function command(type, arg) {
             return
         }
         const anchor = stableCfi || lastCfi
-        moved = false
-        const current = ++generation
-        clearTimeout(reflow?.timer)
-        reflow = { anchor }
         prefs = arg
         for (const { doc } of view.renderer.getContents()) keyFocus(doc)
         paint()
-        reflow.timer = setTimeout(async () => {
-            if (current !== generation) return
-            try {
-                await preloadFont()
-                await waitDocumentFonts()
-                if (anchor) await view.goTo(anchor)
-                // Reflow itself is not a user move; sync markers so the next turn saves the new page.
-                if (current === generation && lastCfi) stableCfi = lastSave = lastCfi
-            } finally {
-                if (current === generation) { reflow = null; moved = false }
-            }
-        }, 85)
+        scheduleReflow(anchor)
         return
     }
     if (reflow && ['turn', 'jump', 'fraction', 'chapter'].includes(type)) {
@@ -338,6 +341,11 @@ async function command(type, arg) {
         send('results', found)
     }
 }
-window.addEventListener('resize', () => { if (ready) { moved = false; paint() } })
+window.addEventListener('resize', () => {
+    if (!ready) return
+    const anchor = stableCfi || lastCfi
+    paint()
+    scheduleReflow(anchor)
+})
 window.reader = (type, arg) => command(type, arg).catch(error => { console.error(String(error), error.stack); send('error', type) })
 send('boot', true)

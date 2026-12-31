@@ -1,8 +1,14 @@
 package cn.siwu.reader
 
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
+import android.os.BatteryManager
+import android.os.Build
+import android.text.format.DateFormat
 import android.view.KeyEvent
 import android.view.WindowManager
 import android.webkit.*
@@ -25,17 +31,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.util.Date
+import kotlin.math.max
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * Portable reading settings. UI density, font binaries, ink hardware state and reading positions
@@ -60,8 +74,27 @@ fun settings(source: JSONObject): JSONObject = JSONObject().apply {
     number("orientation", 0, 0, 2)
     for (k in listOf("scroll", "vertical", "keys", "reverse", "oneHand", "statusBar", "navBar", "keepAwake"))
         put(k, source.optBoolean(k, false))
-    for (k in listOf("footer", "pageInfo")) put(k, source.optBoolean(k, true))
+    for (k in listOf("topBar", "footer", "pageInfo", "clock", "battery"))
+        put(k, source.optBoolean(k, true))
     put("fontId", source.optString("fontId", "").takeIf { Regex("^[a-f0-9]{16}$").matches(it) } ?: "")
+}
+
+fun readerPageLabel(page: String, percentage: Double): String {
+    val current = page.trim()
+    val percent = "%.1f%%".format(percentage)
+    return if (current.isBlank()) percent else "$current · $percent"
+}
+
+fun batteryPercent(level: Int, scale: Int): Int {
+    if (scale <= 0 || level < 0) return 0
+    return ((level.toLong() * 100 + scale / 2) / scale).toInt().coerceIn(0, 100)
+}
+
+fun cornerClearancePx(radiusPx: Float, insetPx: Float): Float {
+    if (radiusPx <= 0f || insetPx >= radiusPx) return 0f
+    val dx = radiusPx - insetPx.coerceAtLeast(0f)
+    val inside = (radiusPx * radiusPx - dx * dx).coerceAtLeast(0f)
+    return (radiusPx - sqrt(inside)).coerceAtLeast(0f)
 }
 
 class Messenger(private val view: WebView, private val receive: (String, JSONObject) -> Unit) {
@@ -125,6 +158,7 @@ fun engine(ctx: Context, file: File, receive: (String, JSONObject) -> Unit): Web
     loadUrl("https://reader.invalid/index.html")
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun Reader(
     db: Store,
@@ -160,6 +194,11 @@ fun Reader(
     val darkTone = tone == 2 || tone == 4
     val showStatus = live.getBoolean("statusBar")
     val showNav = live.getBoolean("navBar")
+    val showTopInfo = live.optBoolean("topBar", true)
+    val showPageInfo = live.optBoolean("pageInfo", true)
+    val showClock = live.optBoolean("clock", true)
+    val showBattery = live.optBoolean("battery", true)
+    val showBottomInfo = live.optBoolean("footer", true) && (showPageInfo || showClock || showBattery)
     val secondary = panel == "toc" || panel == "bookmarks" || panel == "highlights" || panel == "search"
     val showTop = panel == "main" || secondary
 
@@ -345,46 +384,106 @@ fun Reader(
     }
 
     val paper = if (ink) Color.White else readingPaper(tone)
-    BoxWithConstraints(Modifier.fillMaxSize().background(paper)) {
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val windowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    val systemLeftPx = windowInsets.getLeft(density, layoutDirection)
+    val systemTopPx = windowInsets.getTop(density)
+    val systemRightPx = windowInsets.getRight(density, layoutDirection)
+    val systemBottomPx = windowInsets.getBottom(density)
+    val readerEdge = maxOf(22, live.getInt("edge"))
+    val edgePx = (readerEdge * context.resources.displayMetrics.density).roundToInt()
+    var cornerRadii by remember { mutableStateOf(CornerRadii()) }
+    fun refreshCornerRadii() {
+        val next = readCornerRadii(activity.window)
+        if (next != cornerRadii) cornerRadii = next
+    }
+    LaunchedEffect(showStatus, showNav) {
+        delay(64)
+        refreshCornerRadii()
+    }
+    val baseInsetPx = with(density) { 8.dp.roundToPx() }
+    val leftContentInsetPx = systemLeftPx + edgePx
+    val rightContentInsetPx = systemRightPx + edgePx
+    val cornerTopPx = max(
+        cornerClearancePx(cornerRadii.topLeft, leftContentInsetPx.toFloat()),
+        cornerClearancePx(cornerRadii.topRight, rightContentInsetPx.toFloat())
+    ).roundToInt()
+    val cornerBottomPx = max(
+        cornerClearancePx(cornerRadii.bottomLeft, leftContentInsetPx.toFloat()),
+        cornerClearancePx(cornerRadii.bottomRight, rightContentInsetPx.toFloat())
+    ).roundToInt()
+    val safeTopPx = systemTopPx + baseInsetPx + cornerTopPx
+    val safeBottomPx = systemBottomPx + baseInsetPx + cornerBottomPx
+    val safeArea = with(density) {
+        PaddingValues(
+            start = systemLeftPx.toDp(), top = safeTopPx.toDp(),
+            end = systemRightPx.toDp(), bottom = safeBottomPx.toDp()
+        )
+    }
+    val barHorizontal = with(density) { edgePx.toDp() }
+    val infoBarHeight = 26.dp
+    val infoColor = if (ink) Color.Black else if (darkTone) Color(0xFFB9B7B1) else Color(0xFF575751)
+    val immersive = panel == "" && !loading && error.isEmpty()
+    BoxWithConstraints(
+        Modifier.fillMaxSize().onConsumedWindowInsetsChanged {
+            refreshCornerRadii()
+        }.background(paper)
+    ) {
         val boxWidth = maxWidth
         val boxHeight = maxHeight
         val sheetWidth = Modifier.align(Alignment.BottomCenter).then(if (boxWidth > 640.dp) Modifier.width(640.dp) else Modifier.fillMaxWidth())
-        AndroidView(
-            factory = { ctx -> engine(ctx, db.file(b), ::handle).also { view = it } },
-            modifier = Modifier.fillMaxSize()
-                .then(if (showStatus) Modifier.statusBarsPadding() else Modifier)
-                .then(if (showNav) Modifier.navigationBarsPadding() else Modifier)
-        )
-        if (loading) Text("正在排版…", Modifier.align(Alignment.Center))
-
-        if (panel == "" && !loading && error.isEmpty()) {
-            if (live.getBoolean("footer")) {
-                val footerColor = if (ink) Color.Black else if (darkTone) Color(0xFFB9B7B1) else Color(0xFF575751)
-                Row(
-                    Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                        .then(if (showNav) Modifier.navigationBarsPadding() else Modifier)
-                        .padding(horizontal = 18.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
+        Column(Modifier.fillMaxSize().padding(safeArea)) {
+            if (showTopInfo) {
+                Box(
+                    Modifier.fillMaxWidth().height(infoBarHeight).padding(horizontal = barHorizontal),
+                    contentAlignment = Alignment.CenterStart
                 ) {
-                    Text(
-                        place.str("name"), Modifier.weight(1f), fontSize = 10.sp, lineHeight = 14.sp,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, color = footerColor
-                    )
-                    if (live.getBoolean("pageInfo")) Text(
-                        place.str("page") + "   " + ("%.1f%%".format(place.optDouble("percentage", 0.0))),
-                        Modifier.padding(start = 8.dp), fontSize = 10.sp, lineHeight = 14.sp, color = footerColor
+                    if (immersive) Text(
+                        place.str("name").ifBlank { b.title }, Modifier.fillMaxWidth(),
+                        fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = infoColor
                     )
                 }
             }
-            selection?.let { mark ->
-                val y = mark.optDouble("bottom", 0.5).toFloat().coerceIn(0f, 1f)
-                val top = mark.optDouble("top", 0.5).toFloat().coerceIn(0f, 1f)
-                val dy = if (y < .74f) boxHeight * y + 34.dp else boxHeight * top - 108.dp
-                Button(
-                    { changeMarks(marks.objects() + mark); selection = null },
-                    Modifier.align(Alignment.TopCenter)
-                        .offset(y = dy.coerceIn(0.dp, (boxHeight - 56.dp).coerceAtLeast(0.dp)))
-                ) { Text("划线") }
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val viewportHeight = maxHeight
+                AndroidView(
+                    factory = { ctx -> engine(ctx, db.file(b), ::handle).also { view = it } },
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (loading) Text("正在排版…", Modifier.align(Alignment.Center))
+                if (immersive) selection?.let { mark ->
+                    val y = mark.optDouble("bottom", 0.5).toFloat().coerceIn(0f, 1f)
+                    val top = mark.optDouble("top", 0.5).toFloat().coerceIn(0f, 1f)
+                    val dy = if (y < .74f) viewportHeight * y + 34.dp else viewportHeight * top - 108.dp
+                    Button(
+                        { changeMarks(marks.objects() + mark); selection = null },
+                        Modifier.align(Alignment.TopCenter)
+                            .offset(y = dy.coerceIn(0.dp, (viewportHeight - 56.dp).coerceAtLeast(0.dp)))
+                    ) { Text("划线") }
+                }
+            }
+            if (showBottomInfo) {
+                Box(
+                    Modifier.fillMaxWidth().height(infoBarHeight).padding(horizontal = barHorizontal),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (immersive) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        if (showPageInfo) Text(
+                            readerPageLabel(place.str("page"), place.optDouble("percentage", 0.0)),
+                            Modifier.weight(1f), fontSize = 11.sp, lineHeight = 14.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, color = infoColor
+                        ) else Spacer(Modifier.weight(1f))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (showClock) ReaderClock(infoColor)
+                            if (showBattery) ReaderBattery(infoColor)
+                        }
+                    }
+                }
             }
         }
 
@@ -398,7 +497,7 @@ fun Reader(
         if (showTop) {
             Surface(
                 Modifier.fillMaxWidth().align(Alignment.TopCenter)
-                    .then(if (showStatus) Modifier.statusBarsPadding() else Modifier),
+                    .padding(top = with(density) { safeTopPx.toDp() }),
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 1.dp,
                 shadowElevation = 1.dp
@@ -618,6 +717,90 @@ fun Reader(
                 }
             }
         }
+    }
+}
+
+private data class CornerRadii(
+    val topLeft: Float = 0f,
+    val topRight: Float = 0f,
+    val bottomLeft: Float = 0f,
+    val bottomRight: Float = 0f
+)
+
+private fun readCornerRadii(window: android.view.Window): CornerRadii {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return CornerRadii()
+    val insets = window.decorView.rootWindowInsets ?: return CornerRadii()
+    fun radius(position: Int): Float =
+        insets.getRoundedCorner(position)?.radius?.toFloat() ?: 0f
+    return CornerRadii(
+        topLeft = radius(android.view.RoundedCorner.POSITION_TOP_LEFT),
+        topRight = radius(android.view.RoundedCorner.POSITION_TOP_RIGHT),
+        bottomLeft = radius(android.view.RoundedCorner.POSITION_BOTTOM_LEFT),
+        bottomRight = radius(android.view.RoundedCorner.POSITION_BOTTOM_RIGHT)
+    )
+}
+
+private data class BatteryInfo(val percent: Int, val charging: Boolean)
+
+private fun batteryInfo(intent: Intent?): BatteryInfo {
+    if (intent == null) return BatteryInfo(0, false)
+    val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+    val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+    val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+    return BatteryInfo(
+        batteryPercent(level, scale),
+        status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+    )
+}
+
+@Composable
+private fun ReaderClock(color: Color) {
+    val context = LocalContext.current
+    var now by remember { mutableStateOf(Date()) }
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            val current = Date()
+            now = current
+            val wait = (60_000L - current.time % 60_000L).coerceAtLeast(200L)
+            delay(wait)
+        }
+    }
+    Text(
+        DateFormat.getTimeFormat(context).format(now),
+        fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1, color = color
+    )
+}
+
+@Composable
+private fun ReaderBattery(color: Color) {
+    val context = LocalContext.current
+    var info by remember {
+        mutableStateOf(batteryInfo(context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))))
+    }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                info = batteryInfo(intent)
+            }
+        }
+        val sticky = ContextCompat.registerReceiver(
+            context, receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+            ContextCompat.RECEIVER_EXPORTED
+        )
+        if (sticky != null) info = batteryInfo(sticky)
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
+    val icon = when {
+        info.charging -> Icons.Outlined.BatteryChargingFull
+        info.percent <= 15 -> Icons.Outlined.BatteryAlert
+        else -> Icons.Outlined.BatteryFull
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, Modifier.size(13.dp), tint = color)
+        Text(
+            "${info.percent}%", Modifier.padding(start = 3.dp),
+            fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1, color = color
+        )
     }
 }
 
