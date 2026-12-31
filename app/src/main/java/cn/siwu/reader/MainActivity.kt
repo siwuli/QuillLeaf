@@ -7,6 +7,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -207,11 +208,11 @@ fun Exception.explain()=when(this) {
     }
     var offline by remember { mutableStateOf(false) }
     var target by remember(db,section,tab,group,prefs,query) {mutableStateOf<String?>(null)}
-    val activity=LocalContext.current as MainActivity
+    val activity=LocalActivity.current as? MainActivity
     DisposableEffect(activity,db,section,tab,group,prefs,query) {
         val observer=LifecycleEventObserver {_,event->if(event==Lifecycle.Event.ON_PAUSE)target=null}
-        activity.lifecycle.addObserver(observer)
-        onDispose {activity.lifecycle.removeObserver(observer)}
+        activity?.lifecycle?.addObserver(observer)
+        onDispose {activity?.lifecycle?.removeObserver(observer)}
     }
     fun refresh() {
         if(db.standalone) {books=db.catalog();db.schedule();return}
@@ -242,7 +243,7 @@ fun Exception.explain()=when(this) {
             return@LaunchedEffect
         }
         if(!db.standalone && !offline) withContext(Dispatchers.IO){runCatching {db.sync(b)}}
-        if(target==b.key && activity.lifecycle.currentState==Lifecycle.State.RESUMED &&
+        if(target==b.key && activity!=null && activity.lifecycle.currentState==Lifecycle.State.RESUMED &&
             activity.getSharedPreferences("session",Context.MODE_PRIVATE).getString("active",null)==db.id &&
             books.any {it.key==b.key} && db.file(b).isFile) {
             target=null
