@@ -54,9 +54,11 @@ fun Home(
         if (offline) epub.filter { db.file(it).isFile } else epub
     }
     val opened = remember(tick) { db.get("opened") }
-    val hero = remember(available, tick) {
-        val positions = available.map { it to db.position(it) }
-        positions.filter { it.first.hasHistory(it.second) }.maxByOrNull { it.second.time }?.first
+    val positions = remember(available, tick) { db.positions(available) }
+    val hero = remember(available, positions, opened) {
+        available.mapNotNull { book ->
+            positions[book.key]?.takeIf { book.hasHistory(it) }?.let { book to it }
+        }.maxByOrNull { it.second.time }?.first
             ?: available.firstOrNull { it.key == opened } ?: available.minWithOrNull(volumeOrder)
     }
     val newest = remember(books, hero, offline, tick) {
@@ -78,7 +80,7 @@ fun Home(
     ) {
         item(key = "continue") {
             when {
-                hero != null -> ContinueCard(db, hero, target, ink, touch, read)
+                hero != null -> ContinueCard(db, hero, positions[hero.key] ?: hero.remote, target, ink, touch, read)
                 busy && available.isEmpty() && books.isEmpty() -> Text(
                     "正在加载书库…", Modifier.padding(vertical = 28.dp),
                     fontSize = 15.sp, color = colors.onSurfaceVariant
@@ -160,13 +162,13 @@ fun Home(
 private fun ContinueCard(
     db: Store,
     hero: Book,
+    p: Position,
     target: String?,
     ink: Boolean,
     touch: Dp,
     read: (Book) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val p = db.position(hero)
     val history = hero.hasHistory(p)
     val chapter = db.obj("anchor:" + hero.key).takeIf { it.str("cfi") == p.cfi }?.str("name").orEmpty()
     val state = db.status(hero)

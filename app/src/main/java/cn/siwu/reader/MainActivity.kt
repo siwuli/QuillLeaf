@@ -136,7 +136,7 @@ class MainActivity:ComponentActivity() {
                 mutableStateOf(UiSize.entries.getOrElse(uiPrefs.getInt("size", UiSize.STANDARD.ordinal)) { UiSize.STANDARD })
             }
             if(db!=null) {
-                val revision by db.changes.collectAsState()
+                val revision by db.configChanges.collectAsState()
                 LaunchedEffect(revision) {
                     val fresh=settings(db.obj("config"))
                     if(stored.toString()!=fresh.toString()) stored=fresh
@@ -281,6 +281,7 @@ fun Exception.explain()=when(this) {
         libraryColumns(configuration.screenWidthDp.toFloat(),uiSize,fontScale)
     }
     val scope=rememberCoroutineScope()
+    val activity=LocalActivity.current as? MainActivity
     val tick by db.changes.collectAsState()
     var books by remember { mutableStateOf(db.catalog()) }
     var section by rememberSaveable {mutableStateOf(0)}
@@ -307,14 +308,19 @@ fun Exception.explain()=when(this) {
     var offline by rememberSaveable { mutableStateOf(false) }
     // Download auto-open intent stays in memory; it is never restored across process death or account switches.
     var target by remember(db,section,tab,group,prefs,query) {mutableStateOf<String?>(null)}
-    val activity=LocalActivity.current as? MainActivity
     DisposableEffect(activity,db,section,tab,group,prefs,query) {
         val observer=LifecycleEventObserver {_,event->if(event==Lifecycle.Event.ON_PAUSE)target=null}
         activity?.lifecycle?.addObserver(observer)
         onDispose {activity?.lifecycle?.removeObserver(observer)}
     }
     fun refresh() {
-        if(db.standalone) {books=db.catalog();db.schedule();return}
+        if(db.standalone) {
+            scope.launch {
+                books=withContext(Dispatchers.IO){db.catalog()}
+                withContext(Dispatchers.IO){db.schedule()}
+            }
+            return
+        }
         if(busy)return
         busy=true
         msg=""
@@ -324,9 +330,23 @@ fun Exception.explain()=when(this) {
         }
     }
     LaunchedEffect(db) {
-        if(!initialLoad) { initialLoad=true; refresh() }
-        db.schedule()
-        if(db.keys("queue:").isNotEmpty()) db.schedule(true)
+        if(!initialLoad) {
+            initialLoad=true
+            val cached=books.isNotEmpty()
+            withFrameNanos { }
+            // Keep the cached shelf responsive and let the first frame settle
+            // before optional network refresh or WorkManager initialization.
+            if(cached) delay(350)
+            refresh()
+        }
+        withContext(Dispatchers.IO) {
+            db.schedule()
+            if(db.keys("queue:").isNotEmpty()) db.schedule(true)
+        }
+    }
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        activity?.reportFullyDrawn()
     }
     fun read(b:Book) {
         if(!b.epub)return
