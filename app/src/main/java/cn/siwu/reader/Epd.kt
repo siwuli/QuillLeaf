@@ -60,9 +60,9 @@ class ScreenPolicy(ctx:Context) {
         private set
     var mode by mutableStateOf(InkMode.entries.getOrElse(prefs.getInt("mode",0)){InkMode.AUTO})
         private set
-    var interval by mutableIntStateOf(prefs.getInt("interval",-1))
+    var interval by mutableIntStateOf(prefs.getInt("interval",10))
         private set
-    var chapter by mutableStateOf(prefs.getBoolean("chapter",true))
+    var chapter by mutableStateOf(prefs.getBoolean("chapter",false))
         private set
     var picture by mutableStateOf(prefs.getBoolean("picture",false))
         private set
@@ -83,7 +83,7 @@ class ScreenPolicy(ctx:Context) {
         if(!supported) return
         view.postOnAnimation {
             if(view.isAttachedToWindow && view.hasWindowFocus())
-                counter.complete(key,supported,if(interval<0)5 else interval,chapterChanged && chapter || image && picture){full(view)}
+                counter.complete(key,supported,if(interval<0)10 else interval,chapterChanged && chapter || image && picture){full(view)}
         }
     }
 }

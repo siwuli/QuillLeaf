@@ -130,7 +130,7 @@ fun engine(ctx:Context,file:File,receive:(String,JSONObject)->Unit):WebView = We
                 val anchor=db.obj("anchor:"+b.key)
                 if(initial.cfi==anchor.str("cfi")) put("signature",anchor.str("signature")).put("page",anchor.str("page"))
             }).put("bookmarks",marks))
-            "ready" -> loading=false
+            "ready" -> { loading=false;db.put("opened",b.key) }
             "place" -> {
                 place=msg.getJSONObject("value")
                 if(place.optBoolean("save")) {
