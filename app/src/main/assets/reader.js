@@ -89,8 +89,10 @@ function paint() {
     const weight = prefs.weight ?? (prefs.bold ? 3 : 0)
     const weightCss = WEIGHTS[weight] ?? (prefs.bold ? 700 : 400)
     document.body.style.background = paper
-    view.style.cssText = 'display:block;position:fixed;inset:0;width:100vw;height:' + innerHeight + 'px;'
-    r.style.cssText = 'display:block;width:100vw;height:' + innerHeight + 'px;'
+    // The bars can disappear while the chapter/font is still loading. Follow
+    // the real WebView viewport instead of freezing that first innerHeight.
+    view.style.cssText = 'display:block;position:fixed;inset:0;width:100%;height:100%'
+    r.style.cssText = 'display:block;width:100%;height:100%'
     r.toggleAttribute('animated', !ink)
     r.setAttribute('flow', scrolling() ? 'scrolled' : 'paginated')
     r.setAttribute('margin', edge + 'px')
@@ -270,6 +272,7 @@ view.addEventListener('relocate', ({ detail: d }) => {
     if (save && !scrolling()) moved = false
 })
 window.addEventListener("error", e => console.error(e.message, e.error?.stack))
+const afterLayout = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
 async function start({ config, location, bookmarks }) {
     prefs = config
     marks = bookmarks
@@ -289,7 +292,14 @@ async function start({ config, location, bookmarks }) {
         else await view.init({ showTextStart: false })
     }
     await waitDocumentFonts()
-    if (prefs.fontUrl && lastCfi && location.cfi?.startsWith('epubcfi(')) await view.goTo(location.cfi)
+    await afterLayout()
+    if (!view.isFixedLayout) {
+        // A ResizeObserver may fire during boot, before normal resize handling
+        // is enabled. Measure final columns before publishing the visible page.
+        const logical = lastCfi && location.cfi?.startsWith('epubcfi(') ? location.cfi : lastCfi
+        view.renderer.render()
+        if (logical) await view.goTo(logical)
+    }
     const signature = [innerWidth, innerHeight, prefs.size, prefs.edge, prefs.space, prefs.height, prefs.font, prefs.bold, prefs.vertical, prefs.weight ?? 0, prefs.fontId || ''].join('/')
     // Same device only. Some vertical image ranges begin on the previous page.
     if (!scrolling() && !view.isFixedLayout && location.signature === signature && location.page) {
@@ -319,6 +329,9 @@ function scheduleReflow(anchor) {
         try {
             await waitDocumentFonts()
             if (current !== generation) return
+            await afterLayout()
+            if (current !== generation) return
+            if (!view.isFixedLayout) view.renderer.render()
             if (anchor) await view.goTo(anchor)
             if (current !== generation) return
         } finally {
