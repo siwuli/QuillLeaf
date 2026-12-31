@@ -3,6 +3,8 @@ package cn.siwu.reader
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.os.Handler
+import android.os.Looper
 import androidx.work.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -50,6 +52,8 @@ class Store private constructor(val ctx:Context,val id:String):SQLiteOpenHelper(
     val api=Api(vault,id)
     val changes=MutableStateFlow(0)
     val syncLock=Any()
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private var pendingSync:Runnable?=null
     override fun onCreate(db:SQLiteDatabase) = db.execSQL("CREATE TABLE state(k TEXT PRIMARY KEY,v TEXT NOT NULL)")
     override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int)=Unit
     fun get(k:String):String=readableDatabase.rawQuery("SELECT v FROM state WHERE k=?",arrayOf(k)).use {
@@ -169,6 +173,7 @@ class Store private constructor(val ctx:Context,val id:String):SQLiteOpenHelper(
         if(useLocal) schedule()
     }
     fun schedule(download:Boolean=false) {
+        pendingSync?.let { mainHandler.removeCallbacks(it); pendingSync=null }
         val name=if(download) "download" else "sync"
         val request=OneTimeWorkRequestBuilder<Transfer>()
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
@@ -177,6 +182,18 @@ class Store private constructor(val ctx:Context,val id:String):SQLiteOpenHelper(
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,10,TimeUnit.SECONDS)
             .build()
         WorkManager.getInstance(ctx).enqueueUniqueWork(id+name,if(download) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.REPLACE,request)
+    }
+    @Synchronized fun configure(next:JSONObject) {
+        put("config",settings(next))
+        if(get("davOn")=="1") {
+            put("davStatus","等待同步")
+            // Local storage is authoritative first. WebDAV uploads are coalesced and delayed so a
+            // slider drag never starts a burst of writes; WorkManager still persists the pending job.
+            pendingSync?.let { mainHandler.removeCallbacks(it) }
+            val pending=object:Runnable { override fun run() { pendingSync=null; schedule() } }
+            pendingSync=pending
+            mainHandler.postDelayed(pending,2500L)
+        }
     }
 }
 class Transfer(ctx:Context,params:WorkerParameters):Worker(ctx,params) {

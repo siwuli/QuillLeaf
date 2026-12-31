@@ -1,87 +1,186 @@
 package cn.siwu.reader
 
-import androidx.compose.foundation.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.*
-import org.json.JSONObject
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.json.JSONObject
 import kotlin.math.roundToInt
 
-@Composable fun Controls(config:JSONObject,preview:(JSONObject)->Unit,cancel:()->Unit,done:()->Unit) {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
-    fun change(k:String,v:Any) {
-        preview(settings(JSONObject(config.toString()).put(k,v)))
-    }
-    @Composable fun adjust(label:String,key:String,range:IntRange,format:(Int)->String={it.toString()}) {
-        val value=config.getInt(key)
-        var dragging by remember(key){mutableStateOf<Float?>(null)}
-        Row(Modifier.height(46.dp),verticalAlignment=Alignment.CenterVertically) {
-            Text(label,Modifier.width(48.dp),fontSize=14.sp)
-            Slider(dragging ?: value.toFloat(),{
-                dragging=it
-                if(!config.optBoolean("ink") && it.roundToInt()!=value)change(key,it.roundToInt())
-            },Modifier.weight(1f).semantics {contentDescription=label},valueRange=range.first.toFloat()..range.last.toFloat(),
-                onValueChangeFinished={dragging?.let{change(key,it.roundToInt())};dragging=null})
-            Text(format(dragging?.roundToInt()?:value),Modifier.widthIn(min=48.dp).padding(start=9.dp),fontSize=13.sp)
+/** Indexed by the persisted tone value: 0 light, 1 warm, 2 dark, 3 eye-care, 4 pure black. */
+val READING_PAPER = listOf(
+    Color(0xFFFCFBF7), Color(0xFFF2E6CD), Color(0xFF171A1B), Color(0xFFE3EFE0), Color(0xFF000000)
+)
+
+fun readingPaper(tone: Int): Color = READING_PAPER.getOrElse(tone) { READING_PAPER[0] }
+fun readingToneText(tone: Int): Color = if (tone == 2 || tone == 4) Color(0xFFF2F0E9) else Color(0xFF262521)
+
+@Composable
+fun QuickReadingControls(
+    config: JSONObject,
+    onChange: (JSONObject) -> Unit,
+    onOpenTypography: () -> Unit,
+    onOpenDisplay: () -> Unit,
+    onOpenMore: () -> Unit
+) {
+    val ink = config.optBoolean("ink") || LocalScreen.current.ink
+    fun change(key: String, value: Any) =
+        onChange(settings(JSONObject(config.toString()).put(key, value)))
+    val light = config.getInt("light")
+    val size = config.getInt("size")
+    val tone = config.getInt("tone")
+    val scroll = config.getBoolean("scroll")
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        // 亮度：滑条即时预览，右侧保留明确的“跟随系统”状态。
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                if (light < 0) Icons.Outlined.BrightnessAuto else Icons.Outlined.Brightness6, null,
+                Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Slider(
+                value = (if (light < 0) 50 else light).toFloat(),
+                onValueChange = { change("light", it.roundToInt().coerceIn(2, 100)) },
+                valueRange = 2f..100f,
+                modifier = Modifier.weight(1f).padding(horizontal = 4.dp).semantics { contentDescription = "亮度" }
+            )
+            Text(
+                if (light < 0) "系统" else "$light%", Modifier.widthIn(min = 38.dp),
+                fontSize = 12.sp, textAlign = TextAlign.End, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FilterChip(
+                selected = light < 0,
+                onClick = { change("light", if (light < 0) 50 else -1) },
+                label = { Text("跟随系统", fontSize = 12.sp) },
+                leadingIcon = if (light < 0) ({ Icon(Icons.Outlined.Check, null, Modifier.size(15.dp)) }) else null,
+                modifier = Modifier.padding(start = 4.dp)
+            )
         }
-    }
-    @Composable fun toggle(label:String,key:String) {
-        val selected=config.optBoolean(key)
-        Row(Modifier.fillMaxWidth().clickable {change(key,!selected)}.heightIn(min=44.dp),verticalAlignment=Alignment.CenterVertically) {
-            Text(label,Modifier.weight(1f),fontSize=15.sp)
-            Icon(if(selected)Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,if(selected)"已开启" else "关闭",
-                tint=MaterialTheme.colorScheme.primary)
+
+        // EPUB 字号只改变正文，与应用界面大小偏好相互独立。
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = { change("size", (size - 1).coerceAtLeast(13)) },
+                enabled = size > 13, modifier = Modifier.size(48.dp)
+            ) { Icon(Icons.Outlined.Remove, "减小字号") }
+            Text(
+                "$size", Modifier.widthIn(min = 38.dp), textAlign = TextAlign.Center,
+                fontSize = 22.sp, fontWeight = FontWeight.SemiBold
+            )
+            IconButton(
+                onClick = { change("size", (size + 1).coerceAtMost(42)) },
+                enabled = size < 42, modifier = Modifier.size(48.dp)
+            ) { Icon(Icons.Outlined.Add, "增大字号") }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onOpenTypography) {
+                Icon(Icons.Outlined.TextFields, null, Modifier.size(18.dp))
+                Text("字体与间距", Modifier.padding(start = 4.dp), fontSize = 13.sp, maxLines = 1)
+            }
         }
-    }
-    Row(Modifier.height(48.dp),verticalAlignment=Alignment.CenterVertically) {
-        TextButton(cancel,contentPadding=PaddingValues(2.dp),modifier=Modifier.width(44.dp)){Text("取消")}
-        Box(Modifier.weight(1f).padding(horizontal=4.dp)){Choices(listOf("排版","外观","翻页"),tab){tab=it}}
-        TextButton(done,contentPadding=PaddingValues(2.dp),modifier=Modifier.width(44.dp)){Text("完成")}
-    }
-    key(tab) {
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            when(tab) {
-                0->{
-                    Choices(listOf("原书","衬线","黑体","等宽"),config.getInt("font")){change("font",it)}
-                    adjust("字号","size",13..42)
-                    adjust("行高","height",10..30){if(it<=10)"原书" else "%.1f".format(it/10.0)}
-                    adjust("边距","edge",8..48)
-                    adjust("段距","space",0..24){if(it==0)"原书" else "%.1f".format(it/10.0)}
-                    toggle("加粗","bold")
-                    toggle("竖排","vertical")
-                }
-                1->{
-                    if(!config.optBoolean("ink")) Row(Modifier.padding(vertical=10.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                        listOf(Color(0xFFFCFBF7),Color(0xFFF2E6CD),Color(0xFF171A1B)).forEachIndexed {i,color->
-                            val selected=config.getInt("tone")==i
-                            val shape=RoundedCornerShape(14.dp)
-                            Box(Modifier.weight(1f).height(52.dp).background(color,shape).border(if(selected) 2.dp else 1.dp,
-                                if(selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,shape).clickable {change("tone",i)},contentAlignment=Alignment.Center) {
-                                Text(listOf("素白","暖纸","夜间")[i],color=if(i==2)Color.White else Color.Black)
-                            }
+
+        if (!ink) {
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                THEME_ORDER.forEach { index ->
+                    val selected = tone == index
+                    val label = themeName(index)
+                    Column(
+                        Modifier.weight(1f).selectable(selected = selected, role = Role.RadioButton) { change("tone", index) }
+                            .padding(vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            Modifier.size(46.dp)
+                                .border(
+                                    if (selected) 2.dp else 1.dp,
+                                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                    CircleShape
+                                ).padding(4.dp)
+                                .background(readingPaper(index), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (selected) Icon(
+                                Icons.Outlined.Check, null, Modifier.size(18.dp),
+                                tint = if (index == 2 || index == 4) Color.White else Color.Black
+                            )
                         }
+                        Text(
+                            label, Modifier.padding(top = 2.dp), fontSize = 11.sp,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                        )
                     }
-                    adjust("亮度","light",-1..100){if(it<0)"系统" else "$it%"}
-                    Text("水墨屏与全刷可在「更多」中设置",fontSize=13.sp,modifier=Modifier.padding(vertical=8.dp))
-                }
-                else->{
-                    if(!config.optBoolean("ink"))Choices(listOf("分页","连续滚动"),if(config.optBoolean("scroll"))1 else 0){change("scroll",it==1)}
-                    adjust("触区","zone",15..40){"$it%"}
-                    toggle("交换左右点击","reverse")
-                    toggle("音量键与翻页键","keys")
                 }
             }
         }
+
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val canFlip = !ink
+            ShortcutTile(
+                if (canFlip && scroll) "翻页·滚动" else "翻页·分页",
+                if (canFlip && scroll) Icons.Outlined.ViewAgenda else Icons.AutoMirrored.Outlined.MenuBook,
+                if (canFlip) ({ change("scroll", !scroll) }) else null,
+                describe = "翻页方式，当前${if (canFlip && scroll) "滚动" else "分页"}"
+            )
+            ShortcutTile("显示设置", Icons.Outlined.DisplaySettings, onOpenDisplay, "显示设置")
+            ShortcutTile("更多设置", Icons.Outlined.Tune, onOpenMore, "更多设置")
+        }
+    }
+}
+
+@Composable
+private fun RowScope.ShortcutTile(
+    label: String,
+    icon: ImageVector,
+    onClick: (() -> Unit)?,
+    describe: String = label
+) {
+    Column(
+        Modifier.weight(1f).heightIn(min = 58.dp)
+            .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(14.dp))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .semantics { contentDescription = describe }
+            .padding(horizontal = 4.dp, vertical = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            icon, null, Modifier.size(20.dp),
+            tint = if (onClick == null) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .5f) else MaterialTheme.colorScheme.primary
+        )
+        Text(
+            label, Modifier.padding(top = 3.dp), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            color = if (onClick == null) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .5f) else MaterialTheme.colorScheme.onSurface
+        )
     }
 }

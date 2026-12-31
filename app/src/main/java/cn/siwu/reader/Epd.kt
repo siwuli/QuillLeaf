@@ -95,11 +95,11 @@ val LocalScreen=staticCompositionLocalOf<ScreenPolicy> { error("Missing screen p
         labels.forEachIndexed { i,label ->
             val active=selected==i
             val shape=RoundedCornerShape(10.dp)
-            Box(Modifier.weight(1f).heightIn(min=37.dp)
+            Box(Modifier.weight(1f).heightIn(min=44.dp)
                 .background(if(active)MaterialTheme.colorScheme.primary else Color.Transparent,shape)
                 .then(if(ink) Modifier.border(1.dp,Color.Black,shape) else Modifier)
                 .clickable {if(!active)choose(i)},contentAlignment=Alignment.Center) {
-                Text(label,fontSize=14.sp,fontWeight=if(active) FontWeight.SemiBold else FontWeight.Normal,
+                Text(label,fontSize=13.sp,fontWeight=if(active) FontWeight.SemiBold else FontWeight.Normal,
                     color=if(active)MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
             }
         }
@@ -108,21 +108,33 @@ val LocalScreen=staticCompositionLocalOf<ScreenPolicy> { error("Missing screen p
 @Composable fun DeviceControls() {
     val policy=LocalScreen.current
     val view=androidx.compose.ui.platform.LocalView.current
-    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-        Text("水墨屏",Modifier.weight(1f),fontWeight=FontWeight.SemiBold)
-        Text(if(!policy.ink)"彩色显示" else if(policy.supported)"BOOX" else "系统控制刷新",fontSize=13.sp)
-    }
-    Choices(InkMode.entries.map { it.label },policy.mode.ordinal){policy.set(m=InkMode.entries[it])}
-    if(policy.supported) {
-        Row(verticalAlignment=Alignment.CenterVertically) {
-            Text("全刷间隔（页）",Modifier.weight(1f))
-            TextButton({policy.full(view)}){Text("立即全刷")}
+    SettingsCard {
+        InfoRow(
+            "水墨显示",
+            when {
+                !policy.ink -> "彩色显示"
+                policy.supported -> "BOOX 硬件刷新"
+                else -> "系统控制刷新"
+            }
+        )
+        SettingDivider()
+        ChoiceSettingRow("水墨模式", InkMode.entries.map { it.label }, policy.mode.ordinal) {
+            policy.set(m = InkMode.entries[it])
         }
-        val values=listOf(-1,0,1,3,5,10)
-        Choices(listOf("自动","系统","1","3","5","10"),values.indexOf(policy.interval)){policy.set(n=values[it])}
-        if(policy.interval!=0) Row(verticalAlignment=Alignment.CenterVertically) {
-            Checkbox(policy.chapter,{policy.set(c=it)});Text("换章全刷")
-            Checkbox(policy.picture,{policy.set(p=it)});Text("插图全刷")
+        if (policy.supported) {
+            SettingDivider()
+            val values = listOf(-1, 0, 1, 3, 5, 10)
+            ChoiceSettingRow("全刷间隔", listOf("自动", "系统", "1", "3", "5", "10"), values.indexOf(policy.interval)) {
+                policy.set(n = values[it])
+            }
+            SettingDivider()
+            SettingRow("立即全刷", onClick = { policy.full(view) })
+            if (policy.interval != 0) {
+                SettingDivider()
+                SwitchRow("换章全刷", policy.chapter) { policy.set(c = it) }
+                SettingDivider()
+                SwitchRow("插图全刷", policy.picture) { policy.set(p = it) }
+            }
         }
     }
 }

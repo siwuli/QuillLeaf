@@ -42,13 +42,6 @@ fun Store.packet(includeBooks:Boolean):JSONObject {
             }
         }
 }
-fun Store.configure(next:JSONObject) {
-    put("config",settings(next))
-    if(get("davOn")=="1") {
-        put("davStatus","等待同步")
-        schedule()
-    }
-}
 fun Store.restore(packet:JSONObject) {
     require(packet.getInt("version")==1)
     val books=packet.optJSONObject("books")
@@ -162,56 +155,71 @@ fun Store.davSync() = synchronized(syncLock) {
             "已导入配置，备份位置已加入书签"
         }.getOrDefault("备份无效或账号不同")
     }
-    Column(Modifier.verticalScroll(rememberScrollState()).imePadding(),verticalArrangement=Arrangement.spacedBy(9.dp)) {
-        Text("WebDAV",fontSize=19.sp,fontWeight=FontWeight.Bold)
+    Column(Modifier.fillMaxWidth().imePadding(),verticalArrangement=Arrangement.spacedBy(12.dp)) {
         if(!enabled) {
-            OutlinedTextField(url,{url=it},Modifier.fillMaxWidth(),singleLine=true,label={Text("已有目录的 HTTPS 地址")})
-            OutlinedTextField(user,{user=it},Modifier.fillMaxWidth(),singleLine=true,label={Text("WebDAV 用户名")})
-            OutlinedTextField(pass,{pass=it},Modifier.fillMaxWidth(),singleLine=true,label={Text("应用密码")},visualTransformation=PasswordVisualTransformation())
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                Checkbox(books,{books=it})
-                Text("另备份书签、高亮选文与位置")
-            }
-            Button({
-                runCatching {
-                    db.vault.put("dav"+db.id,JSONObject().put("url",endpoint(url,BuildConfig.DEBUG)).put("user",user).put("pass",pass).put("books",books))
-                    pass=""
-                    db.put("davBase",null)
-                    db.put("davOn","1")
-                    db.put("davStatus","等待同步")
-                    db.schedule()
-                    message=""
-                }.onFailure {message="请检查地址"}
-            },enabled=url.isNotBlank() && pass.isNotBlank()){Text("启用配置同步")}
-        } else {
-            Text(db.get("davStatus"))
-            val conflict=db.obj("davConflict")
-            if(conflict.has("data")) {
-                Row {
-                    TextButton({
-                        db.put("davBase",JSONObject().put("etag",conflict.str("etag")))
-                        db.schedule()
-                    }){Text("保留本机")}
-                    TextButton({
-                        db.configure(conflict.getJSONObject("data").getJSONObject("settings"))
-                    }){Text("采用云端")}
+            SettingsSectionLabel("WebDAV 配置同步")
+            SettingsCard {
+                Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(url,{url=it},Modifier.fillMaxWidth(),singleLine=true,label={Text("已有目录的 HTTPS 地址")})
+                    OutlinedTextField(user,{user=it},Modifier.fillMaxWidth(),singleLine=true,label={Text("WebDAV 用户名")})
+                    OutlinedTextField(pass,{pass=it},Modifier.fillMaxWidth(),singleLine=true,label={Text("应用密码")},visualTransformation=PasswordVisualTransformation())
+                    Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable {books=!books},verticalAlignment=Alignment.CenterVertically) {
+                        Checkbox(books,{books=it})
+                        Text("另备份书签、高亮选文与位置",fontSize=14.sp)
+                    }
+                    CompactAction("启用配置同步",onClick={
+                        runCatching {
+                            db.vault.put("dav"+db.id,JSONObject().put("url",endpoint(url,BuildConfig.DEBUG)).put("user",user).put("pass",pass).put("books",books))
+                            pass=""
+                            db.put("davBase",null)
+                            db.put("davOn","1")
+                            db.put("davStatus","等待同步")
+                            db.schedule()
+                            message=""
+                        }.onFailure {message="请检查地址"}
+                    },modifier=Modifier.fillMaxWidth(),enabled=url.isNotBlank() && pass.isNotBlank(),
+                        container=MaterialTheme.colorScheme.primary,contentColor=MaterialTheme.colorScheme.onPrimary)
                 }
             }
-            Row {
-                TextButton({db.put("davStatus","等待同步");db.schedule()}){Text("立即同步")}
-                TextButton({
-                    db.vault.put("dav"+db.id,null)
-                    listOf("davOn","davBase","davConflict","davBackup").forEach{db.put(it,null)}
-                }){Text("断开")}
+            Text("只同步阅读配置与可移植的字体标识，不上传字体文件或书库内容。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            SettingsSectionLabel("WebDAV")
+            SettingsCard {
+                InfoRow("同步状态",db.get("davStatus").ifBlank{"等待同步"})
+                val conflict=db.obj("davConflict")
+                if(conflict.has("data")) {
+                    SettingDivider()
+                    InfoRow("配置冲突","本机与云端选择其一")
+                    Row(Modifier.fillMaxWidth().padding(horizontal=6.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                        TextButton({db.put("davBase",JSONObject().put("etag",conflict.str("etag")));db.schedule()}){Text("保留本机")}
+                        TextButton({db.configure(conflict.getJSONObject("data").getJSONObject("settings"))}){Text("采用云端")}
+                    }
+                }
+                SettingDivider()
+                Row(Modifier.fillMaxWidth().padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically) {
+                    TextButton({db.put("davStatus","等待同步");db.schedule()}){Text("立即同步")}
+                    Spacer(Modifier.weight(1f))
+                    TextButton({
+                        db.vault.put("dav"+db.id,null)
+                        listOf("davOn","davBase","davConflict","davBackup").forEach{db.put(it,null)}
+                    }){Text("断开")}
+                }
+                if(db.get("davBackup").isNotEmpty()) {
+                    SettingDivider()
+                    SettingRow("导入云端书签与位置",onClick={db.restore(db.obj("davBackup"));message="已合并书签与位置"})
+                }
             }
-            if(db.get("davBackup").isNotEmpty()) TextButton({db.restore(db.obj("davBackup"));message="已合并书签与位置"}){Text("导入云端书签与位置")}
         }
-        HorizontalDivider()
-        Text("本地备份",fontWeight=FontWeight.Bold)
-        Row {
-            TextButton({export.launch("siwu-reader.json")}){Text("导出")}
-            TextButton({import.launch(arrayOf("application/json"))}){Text("导入")}
+        SettingsSectionLabel("本地备份")
+        SettingsCard {
+            Column(Modifier.padding(12.dp)) {
+                Text("导出或导入含书签、选文与位置的 JSON 备份。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.padding(top=6.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    CompactAction("导出",onClick={export.launch("siwu-reader.json")})
+                    CompactAction("导入",onClick={import.launch(arrayOf("application/json"))})
+                }
+            }
         }
-        if(message!="")Text(message)
+        if(message!="")Text(message,fontSize=13.sp,color=MaterialTheme.colorScheme.primary)
     }
 }

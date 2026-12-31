@@ -18,8 +18,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
 import org.json.JSONObject
@@ -63,6 +65,10 @@ class MainActivity:ComponentActivity() {
             val db=id?.let {Store.of(this,it)}
             val screen=remember { ScreenPolicy(applicationContext) }
             var stored by remember(id) { mutableStateOf(settings(db?.obj("config") ?: JSONObject())) }
+            val uiPrefs = remember { getSharedPreferences("ui", MODE_PRIVATE) }
+            var uiSize by remember {
+                mutableStateOf(UiSize.entries.getOrElse(uiPrefs.getInt("size", UiSize.STANDARD.ordinal)) { UiSize.STANDARD })
+            }
             if(db!=null) {
                 val revision by db.changes.collectAsState()
                 LaunchedEffect(revision) {
@@ -72,11 +78,11 @@ class MainActivity:ComponentActivity() {
             }
             val ink=screen.ink
             val config=remember(stored,ink){JSONObject(stored.toString()).put("ink",ink)}
-            val dark=config.getInt("tone")==2 || (isSystemInDarkTheme() && config.getInt("tone")==0)
+            val dark=config.getInt("tone")==2 || config.getInt("tone")==4
             val colors=when {
-                ink->lightColorScheme(primary=Color.Black,onPrimary=Color.White,background=Color.White,surface=Color.White,onBackground=Color.Black,onSurface=Color.Black,onSurfaceVariant=Color.Black,outline=Color.Black,outlineVariant=Color.Black,secondaryContainer=Color.White,surfaceVariant=Color.White,error=Color.Black,secondary=Color.Black)
-                dark->darkColorScheme(primary=Color(0xFFC4D8C8),background=Color(0xFF161C19),surface=Color(0xFF1B221F))
-                else->lightColorScheme(primary=Color(0xFF315F50),background=Color(0xFFF9F9F5),surface=Color(0xFFF9F9F5),onSurface=Color(0xFF202A25),onBackground=Color(0xFF202A25),secondaryContainer=Color(0xFFE2EBE4))
+                ink->lightColorScheme(primary=Color.Black,onPrimary=Color.White,background=Color.White,surface=Color.White,onBackground=Color.Black,onSurface=Color.Black,onSurfaceVariant=Color.Black,outline=Color.Black,outlineVariant=Color(0xFFBDBDBD),secondaryContainer=Color.White,surfaceVariant=Color.White,surfaceContainerLow=Color.White,surfaceContainer=Color.White,surfaceContainerHigh=Color.White,surfaceContainerHighest=Color.White,surfaceContainerLowest=Color.White,error=Color.Black,secondary=Color.Black)
+                dark->darkColorScheme(primary=Color(0xFFB8D8C5),onPrimary=Color(0xFF08382A),background=Color(0xFF121815),surface=Color(0xFF18201C),onBackground=Color(0xFFE3EAE5),onSurface=Color(0xFFE3EAE5),onSurfaceVariant=Color(0xFFB4C0B8),secondaryContainer=Color(0xFF29473B),onSecondaryContainer=Color(0xFFD4EEE0),surfaceVariant=Color(0xFF28342E),surfaceContainerLowest=Color(0xFF0D1210),surfaceContainerLow=Color(0xFF1C2521),surfaceContainer=Color(0xFF212C27),surfaceContainerHigh=Color(0xFF2A3630),surfaceContainerHighest=Color(0xFF34423B),outline=Color(0xFF89968E),outlineVariant=Color(0xFF3E4B44))
+                else->lightColorScheme(primary=Color(0xFF315F50),onPrimary=Color.White,background=Color(0xFFF4F4EF),surface=Color(0xFFFAFAF7),onBackground=Color(0xFF202A25),onSurface=Color(0xFF202A25),onSurfaceVariant=Color(0xFF55605A),secondaryContainer=Color(0xFFDCE9E1),onSecondaryContainer=Color(0xFF183A2E),surfaceVariant=Color(0xFFE8ECE6),surfaceContainerLowest=Color(0xFFFFFFFF),surfaceContainerLow=Color(0xFFFFFFFF),surfaceContainer=Color(0xFFF0F2EE),surfaceContainerHigh=Color(0xFFE9ECE7),surfaceContainerHighest=Color(0xFFE2E6E0),outline=Color(0xFF7A837D),outlineVariant=Color(0xFFD2D8D1))
             }
             fun update(next:JSONObject) {
                 stored=settings(next)
@@ -87,7 +93,17 @@ class MainActivity:ComponentActivity() {
                 prefs.edit().putString("active",newId).apply()
                 id=newId
             }
-            CompositionLocalProvider(LocalScreen provides screen, LocalRippleConfiguration provides if(ink) null else LocalRippleConfiguration.current) {
+            fun updateUiSize(next:UiSize) {
+                uiSize=next
+                uiPrefs.edit().putInt("size",next.ordinal).apply()
+            }
+            val baseDensity=LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(baseDensity.density*uiSize.scale, baseDensity.fontScale),
+                LocalUiSize provides uiSize,
+                LocalScreen provides screen,
+                LocalRippleConfiguration provides if(ink) null else LocalRippleConfiguration.current
+            ) {
             MaterialTheme(colorScheme=colors) {
                 Surface(Modifier.fillMaxSize(),color=colors.background) {
                     key(id) {
@@ -96,7 +112,7 @@ class MainActivity:ComponentActivity() {
                             val book=remember(reading){Book(JSONObject(reading!!))}
                             val initial=remember(book){db.position(book)}
                             Reader(db,book,initial,config,::update){reading=null}
-                        } else Library(db,config,::update,{reading=it.raw.toString()}) {
+                        } else Library(db,config,::update,{reading=it.raw.toString()},uiSize,::updateUiSize) {
                             synchronized(Api::class.java){ db.vault.put(db.id,null) }
                             db.vault.put("dav"+db.id,null)
                             db.put("davOn",null)
@@ -182,7 +198,7 @@ fun Exception.explain()=when(this) {
         else Text(b.title.take(14),Modifier.padding(12.dp),fontFamily=FontFamily.Serif,maxLines=4)
     }
 }
-@Composable fun Library(db:Store,config:JSONObject,update:(JSONObject)->Unit,open:(Book)->Unit,logout:()->Unit) {
+@Composable fun Library(db:Store,config:JSONObject,update:(JSONObject)->Unit,open:(Book)->Unit,uiSize:UiSize,onUiSize:(UiSize)->Unit,logout:()->Unit) {
     val ink=config.getBoolean("ink")
     val scope=rememberCoroutineScope()
     val tick by db.changes.collectAsState()
@@ -195,6 +211,7 @@ fun Exception.explain()=when(this) {
     var busy by remember {mutableStateOf(false)}
     var conflict by remember {mutableStateOf<Book?>(null)}
     var prefs by remember {mutableStateOf(false)}
+    var settingsPage by remember {mutableStateOf("home")}
     val picker=androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) {uri->
         if(uri!=null) scope.launch {
@@ -281,7 +298,7 @@ fun Exception.explain()=when(this) {
     }
     var filters by remember(section,group,prefs){mutableStateOf(false)}
     BackHandler(enabled=prefs||group!=""||section!=0) {
-        when {prefs->prefs=false;group!=""->group="";filters->filters=false;else->section=0}
+        when {prefs->{prefs=false;settingsPage="home"};group!=""->group="";filters->filters=false;else->section=0}
     }
     val sections=listOf("首页","书库","离线")
     val tabs=listOf("系列","单卷","作者","书架","分类","标签")
@@ -289,18 +306,21 @@ fun Exception.explain()=when(this) {
         books.filter { it.matches(query.trim()) && (section!=2 || db.status(it)!="下载") &&
             (group.isEmpty() || group in it.groups(tab)) }.sortedWith(volumeOrder)
     }
-    Column(Modifier.safeDrawingPadding().fillMaxSize().padding(horizontal=18.dp)) {
-        Row(Modifier.fillMaxWidth().padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
-            if(group!="" || prefs) IconButton({if(prefs)prefs=false else group=""}){Icon(Icons.AutoMirrored.Outlined.ArrowBack,"返回")}
-            Text(if(prefs)"设置" else group.ifEmpty { sections[section] },Modifier.weight(1f),fontSize=25.sp,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
-            if(!prefs) {
-                if(db.standalone) TextButton({picker.launch(arrayOf("application/epub+zip","application/octet-stream"))}) {Text("导入")}
-                else IconButton({refresh()},enabled=!busy){Icon(Icons.Outlined.Refresh,if(busy)"更新中" else "刷新")}
-                IconButton({prefs=true}){Icon(Icons.Outlined.Settings,"设置")}
+    val settingsSubpage=prefs&&settingsPage!="home"
+    Column(Modifier.fillMaxSize().then(if(settingsSubpage)Modifier else Modifier.safeDrawingPadding().padding(horizontal=18.dp))) {
+        if(!settingsSubpage) {
+            Row(Modifier.fillMaxWidth().padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
+                if(group!="" || prefs) IconButton({if(prefs){prefs=false;settingsPage="home"}else group=""}){Icon(Icons.AutoMirrored.Outlined.ArrowBack,"返回")}
+                Text(if(prefs)"设置" else group.ifEmpty { sections[section] },Modifier.weight(1f),fontSize=25.sp,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                if(!prefs) {
+                    if(db.standalone) TextButton({picker.launch(arrayOf("application/epub+zip","application/octet-stream"))}) {Text("导入")}
+                    else IconButton({refresh()},enabled=!busy){Icon(Icons.Outlined.Refresh,if(busy)"更新中" else "刷新")}
+                    IconButton({prefs=true;settingsPage="home"}){Icon(Icons.Outlined.Settings,"设置")}
+                }
             }
         }
         if(prefs) {
-            SettingsPage(db,tick,books,logout)
+            SettingsPage(db,tick,books,config,update,logout,uiSize,onUiSize,settingsPage,{settingsPage=it})
             return@Column
         }
         if(msg!="") Text(msg,Modifier.padding(vertical=5.dp),color=MaterialTheme.colorScheme.primary)

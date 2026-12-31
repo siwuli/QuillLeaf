@@ -8,6 +8,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import org.json.JSONObject
@@ -87,38 +88,61 @@ import androidx.compose.ui.text.style.TextOverflow
     }
 }
 
-@Composable fun SettingsPage(db:Store,tick:Int,books:List<Book>,logout:()->Unit) {
-    var page by remember { mutableIntStateOf(0) }
-    var confirm by remember {mutableStateOf(false)}
-    BackHandler(page!=0 || confirm){if(confirm)confirm=false else page=0}
-    Choices(listOf("通用","同步与备份"),page){page=it}
-    Spacer(Modifier.height(16.dp))
-    if(page==1) {
-        DavPanel(db,tick)
+@Composable fun SettingsPage(db:Store,tick:Int,books:List<Book>,config:JSONObject,update:(JSONObject)->Unit,logout:()->Unit,uiSize:UiSize,onUiSize:(UiSize)->Unit,page:String,onPage:(String)->Unit) {
+    val context=LocalContext.current
+    val fontStore=remember{FontStore(context)}
+    var confirmExit by remember { mutableStateOf(false) }
+    if(page!="home") {
+        key(page) {
+            ReadingSettingsFlow(db,config,update,onBack={onPage("home")},startRoute=page)
+        }
         return
     }
-    Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(11.dp)) {
-        Text(if(db.standalone)"本地书库" else db.vault.get(db.id)?.str("user").orEmpty(),fontSize=19.sp,fontWeight=FontWeight.Bold)
-        if(!db.standalone) {
-            val summary=remember(tick,books){
-                val positions=books.map {db.obj("pos:"+it.key)}
-                val conflicts=positions.count {it.has("conflict")}
-                val local=positions.count {it.has("local")} - conflicts
-                listOfNotNull(if(local>0)"$local 本待上传" else null,if(conflicts>0)"$conflicts 本进度冲突" else null).joinToString("  ·  ").ifBlank {"无待上传进度"}
-            }
-            Text(summary,fontSize=14.sp)
+    val pending=remember(tick){db.keys("download:").size}
+    val offline=remember(tick,books){books.filter{it.epub && db.file(it).isFile}}
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom=18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        SettingsSectionLabel("账号")
+        SettingsCard {
+            InfoRow("当前书库", if(db.standalone)"本地书库" else db.vault.get(db.id)?.str("user").orEmpty().ifBlank{"服务器账号"})
+            SettingDivider()
+            InfoRow("应用版本", "SIWU Reader ${BuildConfig.VERSION_NAME}")
         }
-        HorizontalDivider()
-        DeviceControls()
-        HorizontalDivider()
-        if(confirm) {
-            Text("退出后需重新登录，已下载的书仅原账号可见。")
-            Row {
-                TextButton({confirm=false}){Text("取消")}
-                TextButton(logout){Text("确认退出")}
+
+        SettingsSectionLabel("界面")
+        SettingsCard {
+            Column(Modifier.padding(horizontal=14.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(7.dp)) {
+                Text("界面大小",fontSize=15.sp,fontWeight=FontWeight.Medium)
+                Choices(UiSize.entries.map{it.label},uiSize.ordinal){onUiSize(UiSize.entries[it])}
             }
-        } else TextButton({if(db.standalone)logout() else confirm=true}){Text(if(db.standalone)"切换到服务器" else "退出账号")}
+        }
+
+        SettingsSectionLabel("阅读")
+        SettingsCard {
+            SettingRow("阅读设置","${themeName(config.getInt("tone"))} · ${config.getInt("size")}号",onClick={onPage("root")})
+            SettingDivider()
+            SettingRow("字体管理",fontLabel(config,fontStore),onClick={onPage("fonts")})
+        }
+
+        SettingsSectionLabel("同步与存储")
+        SettingsCard {
+            SettingRow("WebDAV 与备份",if(db.get("davOn")=="1")db.get("davStatus").ifBlank{"已开启"} else "未开启",onClick={onPage("dav")})
+            SettingDivider()
+            SettingRow("下载管理",if(pending>0)"$pending 个任务" else "无进行中任务",onClick={onPage("downloads")})
+            SettingDivider()
+            InfoRow("离线书籍","${offline.size} 本 · ${formatBytes(offline.sumOf{db.file(it).length()})}")
+        }
+
+        SettingsCard {
+            SettingRow(if(db.standalone)"切换到服务器" else "退出账号",onClick={if(db.standalone)logout() else confirmExit=true},error=!db.standalone)
+        }
     }
+    if(confirmExit) AlertDialog(
+        onDismissRequest={confirmExit=false},
+        title={Text("退出账号？")},
+        text={Text("退出后需重新登录，已下载的书仅原账号可见。")},
+        confirmButton={TextButton({confirmExit=false;logout()}){Text("确认退出",color=MaterialTheme.colorScheme.error)}},
+        dismissButton={TextButton({confirmExit=false}){Text("取消")}}
+    )
 }
 fun containsVolume(title:String,volume:java.math.BigDecimal)=
     Regex("""(?<![\d.])\d+(?:\.\d+)?(?![\d.])""").findAll(title).any {it.value.toBigDecimal().compareTo(volume)==0}
