@@ -34,6 +34,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.font.FontFamily
 import android.graphics.BitmapFactory
 
+@OptIn(ExperimentalMaterial3Api::class)
 class MainActivity:ComponentActivity() {
     var turnKey:((Boolean)->Unit)?=null
     override fun dispatchKeyEvent(event:KeyEvent):Boolean {
@@ -65,7 +66,7 @@ class MainActivity:ComponentActivity() {
             val ink=config.getBoolean("ink")
             val dark=config.getInt("tone")==2 || (isSystemInDarkTheme() && config.getInt("tone")==0)
             val colors=when {
-                ink->lightColorScheme(primary=Color.Black,onPrimary=Color.White,background=Color.White,surface=Color.White,onBackground=Color.Black,onSurface=Color.Black,onSurfaceVariant=Color.Black,outline=Color.Black,secondaryContainer=Color.White)
+                ink->lightColorScheme(primary=Color.Black,onPrimary=Color.White,background=Color.White,surface=Color.White,onBackground=Color.Black,onSurface=Color.Black,onSurfaceVariant=Color.Black,outline=Color.Black,outlineVariant=Color.Black,secondaryContainer=Color.White,surfaceVariant=Color.White,error=Color.Black,secondary=Color.Black)
                 dark->darkColorScheme(primary=Color(0xFFC4D8C8),background=Color(0xFF161C19),surface=Color(0xFF1B221F))
                 else->lightColorScheme(primary=Color(0xFF315F50),background=Color(0xFFF9F9F5),surface=Color(0xFFF9F9F5),onSurface=Color(0xFF202A25),onBackground=Color(0xFF202A25),secondaryContainer=Color(0xFFE2EBE4))
             }
@@ -78,6 +79,7 @@ class MainActivity:ComponentActivity() {
                 prefs.edit().putString("active",newId).commit()
                 id=newId
             }
+            CompositionLocalProvider(LocalRippleConfiguration provides if(ink) null else LocalRippleConfiguration.current) {
             MaterialTheme(colorScheme=colors) {
                 Surface(Modifier.fillMaxSize(),color=colors.background) {
                     key(id) {
@@ -88,10 +90,13 @@ class MainActivity:ComponentActivity() {
                             Reader(db,book,initial,config,::update){reading=null}
                         } else Library(db,config,::update,{reading=it.raw.toString()}) {
                             synchronized(Api::class.java){ db.vault.put(db.id,null) }
+                            db.vault.put("dav"+db.id,null)
+                            db.put("davOn",null)
                             session(null)
                         }
                     }
                 }
+            }
             }
         }
     }

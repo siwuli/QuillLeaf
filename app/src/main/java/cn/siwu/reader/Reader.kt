@@ -62,7 +62,7 @@ fun engine(ctx:Context,file:File,receive:(String,JSONObject)->Unit):WebView = We
     webChromeClient=object:WebChromeClient() {
         override fun onConsoleMessage(msg:ConsoleMessage):Boolean {
             if(BuildConfig.DEBUG && msg.messageLevel()==ConsoleMessage.MessageLevel.ERROR)
-                android.util.Log.e("SiwuEngine",msg.sourceId().substringAfterLast('/')+":"+msg.lineNumber()+" "+msg.message().take(190))
+                android.util.Log.e("SiwuEngine","阅读脚本异常，行号 "+msg.lineNumber())
             return true
         }
     }
@@ -178,7 +178,7 @@ fun engine(ctx:Context,file:File,receive:(String,JSONObject)->Unit):WebView = We
                     },enabled=cfi.isNotEmpty()) {Text(if(existing==null) "加书签" else "取消书签")}
                 }
             }
-            Surface(Modifier.fillMaxWidth().align(Alignment.BottomCenter).fillMaxHeight(if(panel=="main") .27f else .61f)) {
+            Surface(Modifier.fillMaxWidth().align(Alignment.BottomCenter).then(if(panel=="main") Modifier.height(158.dp) else Modifier.fillMaxHeight(.61f))) {
                 Column(Modifier.padding(horizontal=16.dp,vertical=6.dp)) {
                     if(panel=="main") {
                         Row(verticalAlignment=Alignment.CenterVertically) {
@@ -225,13 +225,13 @@ fun engine(ctx:Context,file:File,receive:(String,JSONObject)->Unit):WebView = We
             val value=config.getInt(key)
             Row(verticalAlignment=Alignment.CenterVertically) {
                 Text(label,Modifier.weight(1f))
-                TextButton({change(key,value-inc)}){Text("−",fontSize=20.sp)}
+                TextButton({change(key,if(key=="height" && value<=11) 0 else value-inc)}){Text("−",fontSize=20.sp)}
                 Text(display?.get(value) ?: when(key) {
                     "height","space" -> if(value==0)"原书" else "%.1f".format(value/10.0)
                     "light" -> if(value<0)"系统" else "$value%"
                     else -> value.toString()
                 })
-                TextButton({change(key,value+inc)}){Text("＋",fontSize=20.sp)}
+                TextButton({change(key,if(key=="height" && value==0) 11 else value+inc)}){Text("＋",fontSize=20.sp)}
             }
         }
         @Composable fun toggle(label:String,key:String) {

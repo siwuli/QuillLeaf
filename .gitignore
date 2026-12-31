@@ -15,3 +15,6 @@ local.properties
 *.db
 *.pem
 *.key
+
+__pycache__/
+deliverables/
