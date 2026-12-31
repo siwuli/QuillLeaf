@@ -55,15 +55,17 @@ class MainActivity:ComponentActivity() {
             var id by remember { mutableStateOf(prefs.getString("active",null)) }
             var reading by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
             val db=id?.let {Store.of(this,it)}
-            var config by remember(id) { mutableStateOf(settings(db?.obj("config") ?: JSONObject())) }
+            val screen=remember { ScreenPolicy(applicationContext) }
+            var stored by remember(id) { mutableStateOf(settings(db?.obj("config") ?: JSONObject())) }
             if(db!=null) {
                 val revision by db.changes.collectAsState()
                 LaunchedEffect(revision) {
                     val fresh=settings(db.obj("config"))
-                    if(config.toString()!=fresh.toString()) config=fresh
+                    if(stored.toString()!=fresh.toString()) stored=fresh
                 }
             }
-            val ink=config.getBoolean("ink")
+            val ink=screen.ink
+            val config=remember(stored,ink){JSONObject(stored.toString()).put("ink",ink)}
             val dark=config.getInt("tone")==2 || (isSystemInDarkTheme() && config.getInt("tone")==0)
             val colors=when {
                 ink->lightColorScheme(primary=Color.Black,onPrimary=Color.White,background=Color.White,surface=Color.White,onBackground=Color.Black,onSurface=Color.Black,onSurfaceVariant=Color.Black,outline=Color.Black,outlineVariant=Color.Black,secondaryContainer=Color.White,surfaceVariant=Color.White,error=Color.Black,secondary=Color.Black)
@@ -71,15 +73,15 @@ class MainActivity:ComponentActivity() {
                 else->lightColorScheme(primary=Color(0xFF315F50),background=Color(0xFFF9F9F5),surface=Color(0xFFF9F9F5),onSurface=Color(0xFF202A25),onBackground=Color(0xFF202A25),secondaryContainer=Color(0xFFE2EBE4))
             }
             fun update(next:JSONObject) {
-                config=next
-                db?.configure(next)
+                stored=settings(next)
+                db?.configure(stored)
             }
             fun session(newId:String?) {
                 reading=null
                 prefs.edit().putString("active",newId).apply()
                 id=newId
             }
-            CompositionLocalProvider(LocalRippleConfiguration provides if(ink) null else LocalRippleConfiguration.current) {
+            CompositionLocalProvider(LocalScreen provides screen, LocalRippleConfiguration provides if(ink) null else LocalRippleConfiguration.current) {
             MaterialTheme(colorScheme=colors) {
                 Surface(Modifier.fillMaxSize(),color=colors.background) {
                     key(id) {
@@ -267,7 +269,7 @@ fun Exception.explain()=when(this) {
         }
         if(prefs) {
             Text(if(db.standalone)"本地书库" else db.vault.get(db.id)?.str("user").orEmpty())
-            TextButton({update(JSONObject(config.toString()).put("ink",!ink))}) {Text(if(ink)"退出水墨屏" else "启用水墨屏")}
+            DeviceControls()
             TextButton(logout){Text(if(db.standalone)"切换到服务器" else "退出账号")}
             DavPanel(db,tick)
             return@Column

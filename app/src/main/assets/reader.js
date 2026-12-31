@@ -21,6 +21,7 @@ const send = (type, value) => Siwu.post(JSON.stringify({ type, value }))
 const view = document.createElement('foliate-view')
 document.body.append(view)
 let prefs, marks, ready = false, moved = false, selection, restoredPercent = null
+let previousSection = null
 let lastCfi = '', lastSave = '', reflow
 const scrolling = () => prefs.scroll && !prefs.ink
 const signal = () => { if (ready) { moved = true; restoredPercent = null } }
@@ -130,7 +131,18 @@ view.addEventListener('relocate',({detail:d})=>{
     const save=ready && moved && !!d.cfi && d.cfi!==lastSave
     if(save) lastSave=d.cfi
     const signature=[innerWidth,innerHeight,prefs.size,prefs.edge,prefs.space,prefs.height,prefs.font,prefs.bold,prefs.vertical].join('/')
-    send('place',{...pos,page,name,save,signature})
+    const section=d.section?.current ?? null
+    const chapterChanged=previousSection!=null && section!==previousSection
+    previousSection=section
+    const picture=save && prefs.ink && view.renderer.getContents().some(({doc})=>{
+        const frame=doc.defaultView.frameElement.getBoundingClientRect()
+        return [...doc.images].some(img=>{
+            const rect=img.getBoundingClientRect()
+            return rect.width*rect.height>12000 && rect.right+frame.left>0 && rect.left+frame.left<innerWidth &&
+                rect.bottom+frame.top>0 && rect.top+frame.top<innerHeight
+        })
+    })
+    send('place',{...pos,page,name,save,signature,section,chapterChanged,picture})
     if(save && !scrolling()) moved=false
 })
 window.addEventListener("error",e=>console.error(e.message,e.error?.stack))

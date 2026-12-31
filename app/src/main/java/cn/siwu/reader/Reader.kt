@@ -37,7 +37,7 @@ fun settings(source:JSONObject):JSONObject = JSONObject().apply {
     number("edge",24,8,48)
     number("zone",30,15,40)
     number("light",-1,-1,100)
-    for(k in listOf("ink","scroll","bold","vertical","keys","reverse")) put(k,source.optBoolean(k,false))
+    for(k in listOf("scroll","bold","vertical","keys","reverse")) put(k,source.optBoolean(k,false))
 }
 class Messenger(private val view:WebView,private val receive:(String,JSONObject)->Unit) {
     @JavascriptInterface fun post(raw:String) {
@@ -86,6 +86,7 @@ fun engine(ctx:Context,file:File,receive:(String,JSONObject)->Unit):WebView = We
 @Composable fun Reader(db:Store,b:Book,initial:Position,config:JSONObject,update:(JSONObject)->Unit,exit:()->Unit) {
     val activity=androidx.activity.compose.LocalActivity.current as MainActivity
     val ink=config.getBoolean("ink")
+    val screen=LocalScreen.current
     var view by remember { mutableStateOf<WebView?>(null) }
     var panel by remember { mutableStateOf("") }
     var place by remember { mutableStateOf(initial.json()) }
@@ -117,6 +118,8 @@ fun engine(ctx:Context,file:File,receive:(String,JSONObject)->Unit):WebView = We
             "place" -> {
                 place=msg.getJSONObject("value")
                 if(place.optBoolean("save")) {
+                    val section=place.str("section")
+                    view?.let {screen.completed(it,b.key+":"+section+":"+place.str("page"),place.optBoolean("chapterChanged"),place.optBoolean("picture"))}
                     db.put("anchor:"+b.key,place)
                     db.save(b,Position.parse(place))
                 }
@@ -248,7 +251,7 @@ fun engine(ctx:Context,file:File,receive:(String,JSONObject)->Unit):WebView = We
                 Text(label,Modifier.weight(1f));Text(if(value)"开启" else "关闭",Modifier.padding(8.dp),color=MaterialTheme.colorScheme.primary)
             }
         }
-        toggle("水墨屏","ink")
+        DeviceControls()
         step("字号","size",1)
         if(!config.getBoolean("ink")) {step("纸张","tone",1,listOf("素白","暖纸","夜间"));toggle("连续滚动","scroll")}
         step("字体","font",1,listOf("原书","衬线","黑体","等宽"))
