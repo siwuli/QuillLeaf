@@ -23,10 +23,16 @@ document.body.append(view)
 let prefs, marks, ready = false, moved = false, selection, restoredPercent = null
 let previousSection = null, lastSection = 0, chapters = []
 let stableCfi = "", generation = 0
-let lastCfi = '', lastSave = '', reflow
+let lastCfi = '', lastSave = '', moveStartCfi = '', reflow
 let fontProbeKey = ''
 const scrolling = () => prefs.scroll && !prefs.ink
-const signal = () => { if (ready) { moved = true; restoredPercent = null } }
+const signal = () => {
+    if (!ready) return
+    cancelReflow()
+    moved = true
+    moveStartCfi = lastCfi
+    restoredPercent = null
+}
 const PAPER = [
     ['#fcfbf7', '#262521'],
     ['#f2e6cd', '#463924'],
@@ -80,6 +86,7 @@ function paint() {
         img,svg {object-fit:contain; ${ink ? 'filter:grayscale(1);' : ''}}
         a {text-decoration:underline}
     `)
+    r.render?.()
 }
 async function preloadFont() {
     const url = prefs.fontUrl || ''
@@ -206,12 +213,21 @@ view.addEventListener('create-overlay', () => {
 })
 view.addEventListener('relocate', ({ detail: d }) => {
     const r = view.renderer
+    // Re-render/re-anchor and selection relocations are not user page turns.
+    if (d.reason === 'anchor' || d.reason === 'selection') return
+    const fixed = view.isFixedLayout === true
+    const paginated = !scrolling() && !fixed
+    const textPages = paginated && r.pages > 2 ? r.pages - 2 : 0
+    const onRealPage = fixed || scrolling() ||
+        (textPages > 0 && r.page >= 1 && r.page <= textPages && !!d.range)
+    if (!onRealPage) return
     const pos = { cfi: d.cfi, href: d.pageItem?.href ?? d.tocItem?.href ?? '', percentage: restoredPercent ?? Math.max(0, Math.min(100, 100 * (d.fraction ?? 0))) }
 
-    const page = scrolling() ? '' : r.pages > 2 ? r.page + ' / ' + (r.pages - 2) : ''
+    const page = paginated && textPages > 0 ? r.page + ' / ' + textPages : ''
     const name = d.tocItem?.label || '第 ' + ((d.section?.current ?? 0) + 1) + ' 章'
+    const samePageTurn = !!moveStartCfi && d.cfi === moveStartCfi
     lastCfi = d.cfi
-    const save = ready && !reflow && moved && !!d.cfi && d.cfi !== lastSave
+    const save = ready && !reflow && moved && !!d.cfi && d.cfi !== lastSave && onRealPage && !samePageTurn
     if (save) stableCfi = lastSave = d.cfi
     const signature = [innerWidth, innerHeight, prefs.size, prefs.edge, prefs.space, prefs.height, prefs.font, prefs.bold, prefs.vertical, prefs.weight ?? 0, prefs.fontId || ''].join('/')
     const section = d.section?.current ?? lastSection ?? 0
@@ -255,7 +271,7 @@ async function start({ config, location, bookmarks }) {
     await waitDocumentFonts()
     const signature = [innerWidth, innerHeight, prefs.size, prefs.edge, prefs.space, prefs.height, prefs.font, prefs.bold, prefs.vertical, prefs.weight ?? 0, prefs.fontId || ''].join('/')
     // Same device only. Some vertical image ranges begin on the previous page.
-    if (!scrolling() && location.signature === signature && location.page) {
+    if (!scrolling() && !view.isFixedLayout && location.signature === signature && location.page) {
         const [target, count] = location.page.split(' / ').map(Number)
         const r = view.renderer
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
@@ -266,6 +282,12 @@ async function start({ config, location, bookmarks }) {
     ready = true
     send('ready', true)
 }
+function cancelReflow() {
+    if (!reflow) return
+    clearTimeout(reflow.timer)
+    generation++
+    reflow = null
+}
 function scheduleReflow(anchor) {
     moved = false
     const current = ++generation
@@ -275,10 +297,11 @@ function scheduleReflow(anchor) {
         if (current !== generation) return
         try {
             await preloadFont()
+            if (current !== generation) return
             await waitDocumentFonts()
+            if (current !== generation) return
             if (anchor) await view.goTo(anchor)
-            // Reflow itself is not a user move; sync markers so the next turn saves the new page.
-            if (current === generation && lastCfi) stableCfi = lastSave = lastCfi
+            if (current !== generation) return
         } finally {
             if (current === generation) { reflow = null; moved = false }
         }
@@ -302,8 +325,8 @@ async function command(type, arg) {
         const anchor = stableCfi || lastCfi
         prefs = arg
         for (const { doc } of view.renderer.getContents()) keyFocus(doc)
-        paint()
         scheduleReflow(anchor)
+        paint()
         return
     }
     if (reflow && ['turn', 'jump', 'fraction', 'chapter'].includes(type)) {
@@ -344,8 +367,8 @@ async function command(type, arg) {
 window.addEventListener('resize', () => {
     if (!ready) return
     const anchor = stableCfi || lastCfi
-    paint()
     scheduleReflow(anchor)
+    paint()
 })
 window.reader = (type, arg) => command(type, arg).catch(error => { console.error(String(error), error.stack); send('error', type) })
 send('boot', true)

@@ -250,6 +250,17 @@ class View {
     get document() {
         return this.#iframe.contentDocument
     }
+    refreshDirection() {
+        const doc = this.document
+        if (!doc?.documentElement) return { vertical: this.#vertical, rtl: this.#rtl }
+        const display = this.#iframe.style.display
+        this.#iframe.style.display = 'block'
+        const { vertical, rtl } = getDirection(doc)
+        this.#iframe.style.display = display
+        this.#vertical = vertical
+        this.#rtl = rtl
+        return { vertical, rtl }
+    }
     async load(src, afterLoad, beforeRender) {
         if (typeof src !== 'string') throw new Error(`${src} is not string`)
         return new Promise(resolve => {
@@ -748,6 +759,11 @@ export class Paginator extends HTMLElement {
     }
     render() {
         if (!this.#view) return
+        const direction = this.#view.refreshDirection?.()
+        if (direction) {
+            this.#vertical = direction.vertical
+            this.#rtl = direction.rtl
+        }
         this.#view.render(this.#beforeRender({
             vertical: this.#vertical,
             rtl: this.#rtl,

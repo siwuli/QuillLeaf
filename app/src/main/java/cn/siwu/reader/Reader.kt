@@ -402,7 +402,7 @@ fun Reader(
         delay(64)
         refreshCornerRadii()
     }
-    val baseInsetPx = with(density) { 8.dp.roundToPx() }
+    val baseInsetPx = (8 * context.resources.displayMetrics.density).roundToInt()
     val leftContentInsetPx = systemLeftPx + edgePx
     val rightContentInsetPx = systemRightPx + edgePx
     val cornerTopPx = max(
