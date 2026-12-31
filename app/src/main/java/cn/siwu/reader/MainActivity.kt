@@ -37,12 +37,14 @@ import android.graphics.BitmapFactory
 @OptIn(ExperimentalMaterial3Api::class)
 class MainActivity:ComponentActivity() {
     var turnKey:((Boolean)->Unit)?=null
-    override fun dispatchKeyEvent(event:KeyEvent):Boolean {
-        val turn=turnKey ?: return super.dispatchKeyEvent(event)
+    override fun onKeyDown(keyCode:Int,event:KeyEvent)=handleTurn(event) || super.onKeyDown(keyCode,event)
+    override fun onKeyUp(keyCode:Int,event:KeyEvent)=handleTurn(event) || super.onKeyUp(keyCode,event)
+    fun handleTurn(event:KeyEvent):Boolean {
+        val turn=turnKey ?: return false
         val forward=when(event.keyCode) {
             KeyEvent.KEYCODE_VOLUME_DOWN,KeyEvent.KEYCODE_PAGE_DOWN -> true
             KeyEvent.KEYCODE_VOLUME_UP,KeyEvent.KEYCODE_PAGE_UP -> false
-            else -> return super.dispatchKeyEvent(event)
+            else -> return false
         }
         if(event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0) turn(forward)
         return true
@@ -76,7 +78,7 @@ class MainActivity:ComponentActivity() {
             }
             fun session(newId:String?) {
                 reading=null
-                prefs.edit().putString("active",newId).commit()
+                prefs.edit().putString("active",newId).apply()
                 id=newId
             }
             CompositionLocalProvider(LocalRippleConfiguration provides if(ink) null else LocalRippleConfiguration.current) {

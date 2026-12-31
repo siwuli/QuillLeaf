@@ -80,10 +80,11 @@ fun engine(ctx:Context,file:File,receive:(String,JSONObject)->Unit):WebView = We
         }
     }
     addJavascriptInterface(Messenger(this,receive),"Siwu")
+    setOnKeyListener { _,_,event -> (ctx as? MainActivity)?.handleTurn(event) ?: false }
     loadUrl("https://reader.invalid/index.html")
 }
 @Composable fun Reader(db:Store,b:Book,initial:Position,config:JSONObject,update:(JSONObject)->Unit,exit:()->Unit) {
-    val activity=LocalContext.current as MainActivity
+    val activity=androidx.activity.compose.LocalActivity.current as MainActivity
     val ink=config.getBoolean("ink")
     var view by remember { mutableStateOf<WebView?>(null) }
     var panel by remember { mutableStateOf("") }
