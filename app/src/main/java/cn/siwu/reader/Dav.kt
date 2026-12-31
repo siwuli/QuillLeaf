@@ -247,7 +247,7 @@ fun Store.davSync() = synchronized(syncLock) {
             Column(Modifier.padding(12.dp)) {
                 Text("本地 JSON 含书签、完整选文、笔记和位置。",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(Modifier.padding(top=6.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    CompactAction("导出",onClick={export.launch("siwu-reader.json")})
+                    CompactAction("导出",onClick={export.launch("quillleaf.json")})
                     CompactAction("导入",onClick={import.launch(arrayOf("application/json"))})
                 }
             }

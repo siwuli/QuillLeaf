@@ -123,6 +123,10 @@ val LocalScreen=staticCompositionLocalOf<ScreenPolicy> { error("Missing screen p
                 else -> "系统控制刷新"
             }
         )
+        if (policy.ink && !policy.supported) {
+            SettingDivider()
+            InfoRow("通用全刷参数", "10 页（无专用硬件接口，不执行硬件全刷）")
+        }
         SettingDivider()
         ChoiceSettingRow("水墨模式", InkMode.entries.map { it.label }, policy.mode.ordinal) {
             policy.set(m = InkMode.entries[it])

@@ -71,7 +71,7 @@ internal fun AnnotationTools(
                         action("复制") {
                             runCatching {
                                 context.getSystemService(ClipboardManager::class.java)
-                                    .setPrimaryClip(ClipData.newPlainText("羽书", full))
+                                    .setPrimaryClip(ClipData.newPlainText("QuillLeaf", full))
                             }.onSuccess { dismiss() }.onFailure {
                                 Toast.makeText(context,"无法复制选文",Toast.LENGTH_SHORT).show()
                             }

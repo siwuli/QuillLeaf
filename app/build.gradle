@@ -13,13 +13,13 @@ android {
         applicationId 'cn.siwu.reader'
         minSdk 28
         targetSdk 35
-        versionCode 8
-        versionName '0.3.0'
+        versionCode 9
+        versionName '1.0.0'
     }
     buildTypes {
         debug {
             applicationIdSuffix '.candidate'
-            versionNameSuffix '-rc4'
+            versionNameSuffix '-rc1'
         }
     }
     buildFeatures { compose true; buildConfig true }
