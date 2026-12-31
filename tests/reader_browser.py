@@ -1,0 +1,97 @@
+"""Offline Chromium harness. Run at project root. Only synthetic resources exist."""
+import json, io, os, zipfile
+from pathlib import Path
+from urllib.parse import urlparse
+from playwright.sync_api import sync_playwright
+from browser_fixture import data
+
+assets = Path("app/src/main/assets").resolve()
+out = Path("build/core-qa")
+out.mkdir(exist_ok=True, parents=True)
+origin = "https://reader.invalid/"
+# Include the original CJK / ruby / note fixture and a separate continuous prose chapter.
+buf = io.BytesIO()
+with zipfile.ZipFile(io.BytesIO(data)) as src, zipfile.ZipFile(buf, 'w') as dst:
+    for key in src.namelist():
+        content = src.read(key)
+        if key == 'c0.xhtml':
+            text = content.decode()
+            body = '<p>' + ('风吹过海岸，听见远处传来的汽笛声。天空微亮，沿着石阶走向码头。' * 160) + '</p>'
+            content = text[:text.index('<p>1')] + body + text[text.index('<aside'):]
+        dst.writestr(key, content)
+
+def route(r):
+    url = r.request.url
+    if not url.startswith(origin): return r.abort()
+    key = urlparse(url).path.lstrip('/')
+    if key == 'book.epub': return r.fulfill(body=buf.getvalue(),content_type='application/epub+zip')
+    file = (assets/key).resolve()
+    if assets not in file.parents or not file.is_file(): return r.abort()
+    r.fulfill(path=file, content_type={'.js':'text/javascript','.html':'text/html; charset=utf-8','.otf':'font/otf'}.get(file.suffix,'application/octet-stream'))
+
+cfg = dict(ink=False,tone=0,size=20,height=18,space=0,font=0,bold=False,weight=0,
+           vertical=False,scroll=False,edge=20,topMargin=8,bottomMargin=8,zone=30)
+def start(page, config=cfg, location=None, marks=None):
+    page.goto(origin+'index.html')
+    page.wait_for_function("window.reader !== undefined",timeout=8000)
+    page.evaluate("arg => reader('start',arg)",dict(config=config,location=location or {},bookmarks=marks or [],session="fixture"))
+    page.wait_for_function("msgs.some(m=>m.type==='ready')",timeout=8000)
+
+def command(page,key,arg):
+    page.evaluate("([k,v])=>reader(k,v)",[key,arg])
+
+def measure(page):
+    return page.evaluate("""() => {
+    const view=document.querySelector('foliate-view'), r=view.renderer
+    const {doc}=r.getContents()[0], frame=doc.defaultView.frameElement.getBoundingClientRect()
+    const range=doc.createRange(), rects=[]
+    const walk=doc.createTreeWalker(doc.body,NodeFilter.SHOW_TEXT)
+    for(let n; (n=walk.nextNode());) {
+        if (!n.data.trim()) continue
+        range.selectNodeContents(n)
+        for(const t of range.getClientRects()) {
+            let x=frame.x+t.x,y=frame.y+t.y
+            if(x+t.width>2 && x<innerWidth-2 && y+t.height>2 && y<innerHeight-2)
+                rects.push([x,y,x+t.width,y+t.height])
+        }
+    }
+    const min=i=>Math.min(...rects.map(t=>t[i])),max=i=>Math.max(...rects.map(t=>t[i]))
+    return {width:innerWidth,height:innerHeight,page:r.page,total:r.pages-2,
+            left:min(0),right:innerWidth-max(2),top:min(1),bottom:innerHeight-max(3),lines:rects.length}
+    }""")
+
+def run(page):
+    report=[]
+    for w,h in [(360,640),(390,844),(640,360)]:
+        page.set_viewport_size(dict(width=w,height=h-62))
+        start(page)
+        for i in range(5):
+            command(page,'turn',True)
+            page.wait_for_timeout(380)
+            m=measure(page)
+            print(m,flush=True)
+            assert m['page']==i+2 and m['total']>m['page']
+            assert 18<=m['left']<=22 and 0<=m['top']<=16 and 0<=m['bottom']<53
+            report.append(m)
+            page.screenshot(path=out/f"{w}-p{i+2}.png")
+    page.set_viewport_size(dict(width=360,height=578))
+    for kind,changes in [('vertical',dict(vertical=True)),('scroll',dict(scroll=True)),('night',dict(tone=2)),('ink',dict(ink=True))]:
+        start(page,dict(cfg,**changes))
+        command(page,"turn",True)
+        page.wait_for_timeout(400)
+        m=measure(page)
+        print(kind,m,flush=True)
+        assert m['lines']>0
+        page.screenshot(path=out/f"{kind}.png")
+    (out/'metrics.json').write_text(json.dumps(report,indent=2),encoding='utf8')
+
+if __name__=='__main__':
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(channel=os.environ.get("QUILLLEAF_BROWSER_CHANNEL", "chrome"),headless=True,args=["--disable-background-networking"])
+        page=browser.new_page(device_scale_factor=1,service_workers='block')
+        page.route('**/*',route)
+        page.add_init_script("window.msgs=[];window.Siwu={post:s=>msgs.push(JSON.parse(s))}")
+        page.on('pageerror',lambda e:print('error',e))
+        page.on('console',lambda m:print(m.text) if m.type=='error' else None)
+        run(page)
+        browser.close()

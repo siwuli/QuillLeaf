@@ -73,14 +73,17 @@ const turn = async forward => {
     return forward ? view.next() : view.prev()
 }
 function renderSignature(value) {
-    return ['ink', 'font', 'fontId', 'fontUrl', 'size', 'edge', 'space', 'height', 'bold', 'weight', 'vertical', 'scroll']
+    return ['ink', 'font', 'fontId', 'fontUrl', 'size', 'edge', 'topMargin', 'bottomMargin', 'space', 'height', 'bold', 'weight', 'vertical', 'scroll']
         .map(key => String(value[key]))
         .join('|')
+}
+function layoutSignature() {
+    return ['viewport2', innerWidth, innerHeight, devicePixelRatio, renderSignature(prefs)].join('/')
 }
 function paint() {
     const r = view.renderer
     const { ink, tone, size, height, space, bold, vertical } = prefs
-    const edge = Math.max(22, prefs.edge)
+    const edge = Math.min(prefs.edge, innerWidth / 4)
     const [paper, text] = ink ? ['#fff', '#000'] : (PAPER[tone] || PAPER[0])
     const fontUrl = prefs.fontUrl || ''
     const fontFormat = prefs.fontFormat || 'truetype'
@@ -95,8 +98,11 @@ function paint() {
     r.style.cssText = 'display:block;width:100%;height:100%'
     r.toggleAttribute('animated', !ink)
     r.setAttribute('flow', scrolling() ? 'scrolled' : 'paginated')
-    r.setAttribute('margin', edge + 'px')
-    r.setAttribute('gap', Math.min(20, prefs.edge * 100 / innerWidth) + '%')
+    // Compose already reserved both physical top/bottom gutters. In paginated mode
+    // half the horizontal inset comes from the grid and half from column padding.
+    r.style.setProperty('--reader-side', edge + 'px')
+    r.setAttribute('margin', '0px')
+    r.setAttribute('gap', edge * 100 / (innerWidth + (scrolling() ? edge : 0)) + '%')
     r.setAttribute('max-column-count', innerWidth >= 840 ? '2' : '1')
     const fontRule = fontUrl
         ? `@font-face{font-family:'${faceName(fontUrl)}';src:url("${fontUrl}") format("${fontFormat}");font-display:swap;}`
@@ -252,7 +258,7 @@ view.addEventListener('relocate', ({ detail: d }) => {
     lastCfi = d.cfi
     const save = ready && !reflow && moved && !!d.cfi && d.cfi !== lastSave && onRealPage && !samePageTurn
     if (save) stableCfi = lastSave = d.cfi
-    const signature = [innerWidth, innerHeight, prefs.size, prefs.edge, prefs.space, prefs.height, prefs.font, prefs.bold, prefs.vertical, prefs.weight ?? 0, prefs.fontId || ''].join('/')
+    const signature = layoutSignature()
     const section = d.section?.current ?? lastSection ?? 0
     lastSection = section
     const chapterIndex = chapterAt(section)
@@ -300,7 +306,7 @@ async function start({ config, location, bookmarks }) {
         view.renderer.render()
         if (logical) await view.goTo(logical)
     }
-    const signature = [innerWidth, innerHeight, prefs.size, prefs.edge, prefs.space, prefs.height, prefs.font, prefs.bold, prefs.vertical, prefs.weight ?? 0, prefs.fontId || ''].join('/')
+    const signature = layoutSignature()
     // Same device only. Some vertical image ranges begin on the previous page.
     if (!scrolling() && !view.isFixedLayout && location.signature === signature && location.page) {
         const [target, count] = location.page.split(' / ').map(Number)

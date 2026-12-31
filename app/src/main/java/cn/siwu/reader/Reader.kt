@@ -67,7 +67,9 @@ fun settings(source: JSONObject): JSONObject = JSONObject().apply {
     number("size", 20, 13, 42)
     number("height", 18, 10, 30)
     number("space", 0, 0, 24)
-    number("edge", 24, 8, 48)
+    number("edge", 20, 8, 48)
+    number("topMargin", 8, 0, 36)
+    number("bottomMargin", 8, 0, 36)
     number("zone", 30, 15, 40)
     number("light", -1, -1, 100)
     val legacyBold = source.optBoolean("bold", false)
@@ -396,8 +398,8 @@ fun Reader(
     val systemTopPx = windowInsets.getTop(density)
     val systemRightPx = windowInsets.getRight(density, layoutDirection)
     val systemBottomPx = windowInsets.getBottom(density)
-    val readerEdge = maxOf(22, live.getInt("edge"))
-    val edgePx = (readerEdge * context.resources.displayMetrics.density).roundToInt()
+    val layout = ReaderLayout.from(live, context.resources.displayMetrics.density, with(density) { 14.sp.roundToPx() })
+    val edgePx = layout.edge
     var cornerRadii by remember { mutableStateOf(CornerRadii()) }
     fun refreshCornerRadii() {
         val next = readCornerRadii(activity.window)
@@ -407,7 +409,6 @@ fun Reader(
         delay(64)
         refreshCornerRadii()
     }
-    val baseInsetPx = (8 * context.resources.displayMetrics.density).roundToInt()
     val leftContentInsetPx = systemLeftPx + edgePx
     val rightContentInsetPx = systemRightPx + edgePx
     val cornerTopPx = max(
@@ -418,8 +419,8 @@ fun Reader(
         cornerClearancePx(cornerRadii.bottomLeft, leftContentInsetPx.toFloat()),
         cornerClearancePx(cornerRadii.bottomRight, rightContentInsetPx.toFloat())
     ).roundToInt()
-    val safeTopPx = systemTopPx + baseInsetPx + cornerTopPx
-    val safeBottomPx = systemBottomPx + baseInsetPx + cornerBottomPx
+    val safeTopPx = layout.safe(systemTopPx, cornerTopPx)
+    val safeBottomPx = layout.safe(systemBottomPx, cornerBottomPx)
     val safeArea = with(density) {
         PaddingValues(
             start = systemLeftPx.toDp(), top = safeTopPx.toDp(),
@@ -427,7 +428,7 @@ fun Reader(
         )
     }
     val barHorizontal = with(density) { edgePx.toDp() }
-    val infoBarHeight = 26.dp
+    val infoBarHeight = with(density) { layout.bar.toDp() }
     val infoColor = if (ink) Color.Black else if (darkTone) Color(0xFFB9B7B1) else Color(0xFF575751)
     val immersive = panel == "" && !loading && error.isEmpty()
     BoxWithConstraints(
@@ -456,7 +457,9 @@ fun Reader(
                     )
                 }
             }
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(
+                top = with(density) { layout.before.toDp() }, bottom = with(density) { layout.after.toDp() }
+            )) {
                 val viewportHeight = maxHeight
                 AndroidView(
                     factory = { ctx -> engine(ctx, db.file(b), ::handle).also { view = it } },

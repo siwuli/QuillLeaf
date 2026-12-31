@@ -73,7 +73,7 @@ fun TypographyControls(
                 change("height", it.roundToInt().coerceIn(10, 30))
             }
             SettingDivider()
-            SliderSettingRow("边距", "$edge", edge.toFloat(), 8f..48f) {
+            SliderSettingRow("左右边距", "$edge", edge.toFloat(), 8f..48f) {
                 change("edge", it.roundToInt().coerceIn(8, 48))
             }
             SettingDivider()
@@ -92,7 +92,7 @@ fun TypographyControls(
         if (fontsOpen) CompactFontPicker(config, onChange)
         SettingsCard {
             SettingRow(
-                "字重与高级", "字重、段距、竖排",
+                "字重与高级", "上下边距、字重、段距、竖排",
                 onClick = { advancedOpen = !advancedOpen },
                 trailing = {
                     Icon(
@@ -103,6 +103,13 @@ fun TypographyControls(
                 }
             )
             if (advancedOpen) {
+                for ((key, label) in listOf("topMargin" to "上边距", "bottomMargin" to "下边距")) {
+                    SettingDivider()
+                    val margin = config.optInt(key, 8)
+                    SliderSettingRow(label, margin.toString(), margin.toFloat(), 0f..36f) {
+                        change(key, it.roundToInt().coerceIn(0, 36))
+                    }
+                }
                 SettingDivider()
                 ChoiceSettingRow("字重", listOf("常规", "中等", "半粗", "加粗"), weight) { changeWeight(it) }
                 SettingDivider()

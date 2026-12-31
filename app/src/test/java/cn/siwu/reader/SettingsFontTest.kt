@@ -16,7 +16,7 @@ class SettingsFontTest {
         assertEquals(20, d.getInt("size"))
         assertEquals(18, d.getInt("height"))
         assertEquals(0, d.getInt("space"))
-        assertEquals(24, d.getInt("edge"))
+        assertEquals(20, d.getInt("edge"))
         assertEquals(30, d.getInt("zone"))
         assertEquals(-1, d.getInt("light"))
         assertEquals(0, d.getInt("weight"))
@@ -32,7 +32,7 @@ class SettingsFontTest {
             assertFalse(key, d.getBoolean(key))
         for (forbidden in listOf("ink", "fontUrl", "fontFormat", "uiSize", "book", "cfi", "anchor"))
             assertFalse(forbidden, d.has(forbidden))
-        assertEquals(setOf("tone", "font", "size", "height", "space", "edge", "zone", "light", "weight", "bold",
+        assertEquals(setOf("tone", "font", "size", "height", "space", "edge", "topMargin", "bottomMargin", "zone", "light", "weight", "bold",
             "orientation", "scroll", "vertical", "keys", "reverse", "oneHand", "statusBar", "navBar", "keepAwake",
             "topBar", "footer", "pageInfo", "clock", "battery", "fontId"), d.keys().asSequence().toSet())
     }

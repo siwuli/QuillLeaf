@@ -519,6 +519,13 @@ export class Paginator extends HTMLElement {
             grid-row: 1 / -1;
             overflow: auto;
         }
+        /* Featherbook: vertical columns run along the physical Y axis. Keep
+           horizontal gutters physical even in authored vertical chapters. */
+        #top.vertical #container {
+            grid-column: 1 / -1;
+            margin-left: var(--reader-side, 0px);
+            margin-right: var(--reader-side, 0px);
+        }
         #header {
             grid-column: 3 / 4;
             grid-row: 1;
@@ -699,7 +706,7 @@ export class Paginator extends HTMLElement {
         const margin = parseFloat(style.getPropertyValue('--_margin'))
         this.#margin = margin
 
-        const g = parseFloat(style.getPropertyValue('--_gap')) / 100
+        const g = vertical && style.getPropertyValue('--reader-side') ? 0 : parseFloat(style.getPropertyValue('--_gap')) / 100
         // The gap will be a percentage of the #container, not the whole view.
         // This means the outer padding will be bigger than the column gap. Let
         // `a` be the gap percentage. The actual percentage for the column gap
