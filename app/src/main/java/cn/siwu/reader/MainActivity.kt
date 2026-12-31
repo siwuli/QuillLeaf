@@ -98,9 +98,11 @@ class MainActivity:ComponentActivity() {
                 uiPrefs.edit().putInt("size",next.ordinal).apply()
             }
             val baseDensity=LocalDensity.current
+            val minimumTouch=48.dp/uiSize.scale
             CompositionLocalProvider(
                 LocalDensity provides Density(baseDensity.density*uiSize.scale, baseDensity.fontScale),
                 LocalUiSize provides uiSize,
+                LocalMinimumInteractiveComponentSize provides minimumTouch,
                 LocalScreen provides screen,
                 LocalRippleConfiguration provides if(ink) null else LocalRippleConfiguration.current
             ) {

@@ -60,11 +60,11 @@ const signal = () => {
     restoredPercent = null
 }
 const PAPER = [
-    ['#fcfbf7', '#262521'],
+    ['#fafaf7', '#202a25'],
     ['#f2e6cd', '#463924'],
-    ['#171a1b', '#dcdad2'],
+    ['#18201c', '#e3eae5'],
     ['#e3efe0', '#24352b'],
-    ['#000000', '#f4f4f4'],
+    ['#000000', '#e3eae5'],
 ]
 const WEIGHTS = [400, 500, 600, 700]
 

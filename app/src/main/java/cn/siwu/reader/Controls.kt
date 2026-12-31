@@ -29,11 +29,17 @@ import kotlin.math.roundToInt
 
 /** Indexed by the persisted tone value: 0 light, 1 warm, 2 dark, 3 eye-care, 4 pure black. */
 val READING_PAPER = listOf(
-    Color(0xFFFCFBF7), Color(0xFFF2E6CD), Color(0xFF171A1B), Color(0xFFE3EFE0), Color(0xFF000000)
+    Color(0xFFFAFAF7), Color(0xFFF2E6CD), Color(0xFF18201C), Color(0xFFE3EFE0), Color(0xFF000000)
 )
 
 fun readingPaper(tone: Int): Color = READING_PAPER.getOrElse(tone) { READING_PAPER[0] }
-fun readingToneText(tone: Int): Color = if (tone == 2 || tone == 4) Color(0xFFF2F0E9) else Color(0xFF262521)
+fun readingToneText(tone: Int): Color = when (tone) {
+    1 -> Color(0xFF463924)
+    2 -> Color(0xFFE3EAE5)
+    3 -> Color(0xFF24352B)
+    4 -> Color(0xFFE3EAE5)
+    else -> Color(0xFF202A25)
+}
 
 @Composable
 fun QuickReadingControls(

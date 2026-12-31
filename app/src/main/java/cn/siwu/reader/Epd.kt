@@ -2,12 +2,14 @@ package cn.siwu.reader
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import org.json.JSONObject
@@ -91,16 +93,20 @@ val LocalScreen=staticCompositionLocalOf<ScreenPolicy> { error("Missing screen p
 
 @Composable fun Choices(labels:List<String>,selected:Int,choose:(Int)->Unit) {
     val ink=LocalScreen.current.ink
-    Row(Modifier.fillMaxWidth().padding(vertical=3.dp).background(if(ink) Color.White else MaterialTheme.colorScheme.surfaceContainer,RoundedCornerShape(13.dp)).padding(3.dp),horizontalArrangement=Arrangement.spacedBy(2.dp)) {
+    val touch=LocalUiSize.current.touch
+    Row(Modifier.fillMaxWidth().background(if(ink) Color.White else MaterialTheme.colorScheme.surfaceContainer,RoundedCornerShape(12.dp)).padding(4.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
         labels.forEachIndexed { i,label ->
             val active=selected==i
             val shape=RoundedCornerShape(10.dp)
-            Box(Modifier.weight(1f).heightIn(min=44.dp)
+            Column(Modifier.weight(1f).heightIn(min=touch)
                 .background(if(active)MaterialTheme.colorScheme.primary else Color.Transparent,shape)
                 .then(if(ink) Modifier.border(1.dp,Color.Black,shape) else Modifier)
-                .clickable {if(!active)choose(i)},contentAlignment=Alignment.Center) {
+                .selectable(selected=active,role=Role.Tab){if(!active)choose(i)}
+                .padding(horizontal=4.dp,vertical=6.dp),
+                horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
                 Text(label,fontSize=13.sp,fontWeight=if(active) FontWeight.SemiBold else FontWeight.Normal,
                     color=if(active)MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
+                if(active) Box(Modifier.padding(top=3.dp).width(16.dp).height(2.dp).background(MaterialTheme.colorScheme.onPrimary,RoundedCornerShape(1.dp)))
             }
         }
     }

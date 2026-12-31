@@ -31,7 +31,10 @@ import androidx.compose.ui.unit.sp
 enum class UiSize(val label: String, val scale: Float) {
     COMPACT("紧凑", 0.86f),
     STANDARD("标准", 0.92f),
-    LARGE("大", 1.05f)
+    LARGE("大", 1.05f);
+
+    /** A real 48dp touch target in the original system density, independent of UI density. */
+    val touch: androidx.compose.ui.unit.Dp get() = 48.dp / scale
 }
 
 val LocalUiSize = staticCompositionLocalOf { UiSize.STANDARD }
@@ -43,27 +46,34 @@ fun SettingsScaffold(
     actions: @Composable RowScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Row(
-            Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 56.dp).padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack, modifier = Modifier.size(52.dp)) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回")
+    val touch = LocalUiSize.current.touch
+    Box(
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(Modifier.fillMaxHeight().widthIn(max = 560.dp).fillMaxWidth()) {
+            Row(
+                Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = touch).padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack, modifier = Modifier.size(touch)) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回", Modifier.size(22.dp))
+                }
+                Text(
+                    title, Modifier.weight(1f).padding(horizontal = 4.dp),
+                    fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                actions()
             }
-            Text(
-                title, Modifier.weight(1f).padding(horizontal = 4.dp),
-                fontSize = 21.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis
+            Column(
+                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                    .navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                content = content
             )
-            actions()
+            Spacer(Modifier.navigationBarsPadding().height(12.dp))
         }
-        Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
-                .navigationBarsPadding().padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            content = content
-        )
-        Spacer(Modifier.navigationBarsPadding().height(10.dp))
     }
 }
 
@@ -72,7 +82,7 @@ fun SettingsCard(modifier: Modifier = Modifier, content: @Composable ColumnScope
     val ink = LocalScreen.current.ink
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(12.dp),
         color = if (ink) Color.White else MaterialTheme.colorScheme.surfaceContainerLow,
         border = if (ink) BorderStroke(1.dp, Color.Black) else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .45f)),
         tonalElevation = 0.dp,
@@ -99,7 +109,7 @@ fun SettingDivider() {
 @Composable
 fun SettingChevron(visible: Boolean = true) {
     if (visible) Icon(
-        Icons.Outlined.ChevronRight, null, Modifier.padding(start = 4.dp).size(20.dp),
+        Icons.Outlined.ChevronRight, null, Modifier.padding(start = 4.dp).size(22.dp),
         tint = MaterialTheme.colorScheme.onSurfaceVariant
     )
 }
@@ -113,10 +123,11 @@ fun SettingRow(
     error: Boolean = false,
     trailing: @Composable () -> Unit = { SettingChevron(onClick != null) }
 ) {
+    val touch = LocalUiSize.current.touch
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 52.dp)
+        Modifier.fillMaxWidth().heightIn(min = touch)
             .then(if (onClick != null) Modifier.clickable(enabled = enabled, onClick = onClick) else Modifier)
-            .padding(horizontal = 14.dp, vertical = 3.dp),
+            .padding(horizontal = 14.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -142,8 +153,9 @@ fun InfoRow(label: String, value: String) {
 
 @Composable
 fun SwitchRow(label: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    val touch = LocalUiSize.current.touch
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 52.dp)
+        Modifier.fillMaxWidth().heightIn(min = touch)
             .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
             .padding(horizontal = 14.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -165,6 +177,7 @@ fun ChoiceSettingRow(
     onChoose: (Int) -> Unit
 ) {
     var open by rememberSaveable { mutableStateOf(false) }
+    val touch = LocalUiSize.current.touch
     SettingRow(
         label, options.getOrElse(selected) { "" }, onClick = if (enabled) ({ open = true }) else null, enabled = enabled
     )
@@ -175,7 +188,7 @@ fun ChoiceSettingRow(
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 options.forEachIndexed { index, option ->
                     Row(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable {
+                        Modifier.fillMaxWidth().heightIn(min = touch).clickable {
                             open = false
                             onChoose(index)
                         }.padding(horizontal = 4.dp),
@@ -201,6 +214,7 @@ fun SliderSettingRow(
     onChange: (Float) -> Unit
 ) {
     var open by rememberSaveable { mutableStateOf(false) }
+    val touch = LocalUiSize.current.touch
     Column(Modifier.fillMaxWidth()) {
         SettingRow(
             label, valueText, enabled = enabled, onClick = if (enabled) ({ open = !open }) else null,
@@ -215,7 +229,8 @@ fun SliderSettingRow(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onChange,
             valueRange = range,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).semantics { contentDescription = label }
+            modifier = Modifier.fillMaxWidth().heightIn(min = touch).padding(horizontal = 14.dp)
+                .semantics { contentDescription = label }
         )
     }
 }
@@ -247,13 +262,14 @@ fun CompactAction(
     container: Color = MaterialTheme.colorScheme.surfaceContainer,
     contentColor: Color = MaterialTheme.colorScheme.onSurface
 ) {
+    val touch = LocalUiSize.current.touch
     val shape = RoundedCornerShape(12.dp)
     Row(
-        modifier.heightIn(min = 44.dp).background(if (enabled) container else container.copy(alpha = .45f), shape)
-            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
+        modifier.heightIn(min = touch).background(if (enabled) container else container.copy(alpha = .45f), shape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center
     ) {
-        if (icon != null) Icon(icon, null, Modifier.size(18.dp), tint = contentColor.copy(alpha = if (enabled) 1f else .5f))
+        if (icon != null) Icon(icon, null, Modifier.size(22.dp), tint = contentColor.copy(alpha = if (enabled) 1f else .5f))
         Text(
             label, Modifier.padding(start = if (icon != null) 6.dp else 0.dp), fontSize = 13.sp,
             color = contentColor.copy(alpha = if (enabled) 1f else .5f), fontWeight = FontWeight.Medium, maxLines = 1
