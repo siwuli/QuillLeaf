@@ -224,6 +224,24 @@ fun Exception.explain()=when(this) {
     }
     conflict?.let {b->
         val remote=db.obj("pos:"+b.key).getJSONObject("conflict")
+        if(ink) {
+            BackHandler { conflict=null }
+            Box(Modifier.fillMaxSize().safeDrawingPadding().background(Color.White),contentAlignment=Alignment.Center) {
+                Column(Modifier.widthIn(max=450.dp).padding(28.dp).border(2.dp,Color.Black).padding(20.dp),
+                    verticalArrangement=Arrangement.spacedBy(16.dp)) {
+                    Text("两端进度不同",fontSize=23.sp,fontWeight=FontWeight.Bold)
+                    Text(b.title,maxLines=2)
+                    OutlinedButton({db.resolve(b,false);conflict=null;open(b)},Modifier.fillMaxWidth()) {
+                        Text("从服务器续读   %.1f%%".format(remote.optDouble("percentage")))
+                    }
+                    OutlinedButton({db.resolve(b,true);conflict=null;open(b)},Modifier.fillMaxWidth()) {
+                        Text("保留本机   %.1f%%".format(db.position(b).percent))
+                    }
+                    TextButton({conflict=null}){Text("稍后决定")}
+                }
+            }
+            return
+        }
         AlertDialog(onDismissRequest={conflict=null},title={Text("两端进度不同")},text={Text("本机 %.1f%%   ·   服务器 %.1f%%".format(db.position(b).percent,remote.optDouble("percentage")))},
             confirmButton={TextButton({db.resolve(b,false);conflict=null;open(b)}){Text("从服务器续读")}},
             dismissButton={TextButton({db.resolve(b,true);conflict=null;open(b)}){Text("保留本机")}})
