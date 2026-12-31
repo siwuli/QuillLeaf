@@ -141,7 +141,7 @@ fun Exception.explain()=when(this) {
     val ctx=LocalContext.current
     Box(Modifier.safeDrawingPadding().fillMaxSize().imePadding().verticalScroll(rememberScrollState()),contentAlignment=Alignment.Center) {
         Column(Modifier.widthIn(max=460.dp).fillMaxWidth().padding(30.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
-            Text("S I W U    /    R E A D E R",color=MaterialTheme.colorScheme.primary,fontWeight=FontWeight.Bold,fontSize=12.sp)
+            Text(ctx.getString(R.string.brand_header),color=MaterialTheme.colorScheme.primary,fontWeight=FontWeight.Bold,fontSize=12.sp)
             Text("连接书库",fontSize=32.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.padding(bottom=16.dp))
             OutlinedTextField(host,{host=it},Modifier.fillMaxWidth(),label={Text("Grimmory 地址")},placeholder={Text("https://")},singleLine=true)
             OutlinedTextField(name,{name=it},Modifier.fillMaxWidth(),label={Text("用户名")},singleLine=true)

@@ -2,6 +2,10 @@ plugins {
     id 'com.android.application' version '9.0.1'
     id 'org.jetbrains.kotlin.plugin.compose' version '2.2.10'
 }
+
+def featherbookIcon = providers.gradleProperty('featherbookIcon')
+def featherbookResDir = layout.buildDirectory.dir('generated/featherbookIcon/res')
+
 android {
     namespace 'cn.siwu.reader'
     compileSdk 36
@@ -9,21 +13,125 @@ android {
         applicationId 'cn.siwu.reader'
         minSdk 28
         targetSdk 35
-        versionCode 7
+        versionCode 8
         versionName '0.3.0'
     }
     buildTypes {
         debug {
             applicationIdSuffix '.candidate'
-            versionNameSuffix '-rc3'
+            versionNameSuffix '-rc4'
         }
     }
     buildFeatures { compose true; buildConfig true }
+    if (featherbookIcon.isPresent()) {
+        sourceSets.debug.res.srcDirs += featherbookResDir.get().asFile
+    }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
 }
+
+def prepareFeatherbookIcon = tasks.register('prepareFeatherbookIcon') {
+    description = 'Generates optional private debug launcher resources from an explicit local PNG.'
+    outputs.dir(featherbookResDir)
+    outputs.upToDateWhen { false }
+    doLast {
+        def out = featherbookResDir.get().asFile
+        project.delete(out)
+        def rawPath = featherbookIcon.orNull?.trim()
+        if (!rawPath) return
+        def source = project.file(rawPath)
+        if (!source.isFile()) throw new GradleException('featherbookIcon must name an existing local PNG file.')
+
+        def stream = javax.imageio.ImageIO.createImageInputStream(source)
+        if (stream == null) throw new GradleException('featherbookIcon must name an existing local PNG file.')
+        def readers = javax.imageio.ImageIO.getImageReaders(stream)
+        if (!readers.hasNext()) {
+            stream.close()
+            throw new GradleException('featherbookIcon must be a readable PNG file.')
+        }
+        def reader = readers.next()
+        int width, height
+        def image
+        try {
+            if (!reader.getFormatName().equalsIgnoreCase('png')) {
+                throw new GradleException('featherbookIcon must be a PNG file.')
+            }
+            reader.setInput(stream, true, true)
+            width = reader.getWidth(0)
+            height = reader.getHeight(0)
+            if (width != height) throw new GradleException('featherbookIcon PNG must be square.')
+            image = reader.read(0)
+        } finally {
+            reader.dispose()
+            stream.close()
+        }
+
+        long red = 0, green = 0, blue = 0
+        for (int x : [0, width - 1]) {
+            for (int y : [0, height - 1]) {
+                int rgb = image.getRGB(x, y)
+                red += (rgb >> 16) & 0xff
+                green += (rgb >> 8) & 0xff
+                blue += rgb & 0xff
+            }
+        }
+        String background = String.format('#%02X%02X%02X',
+            (int) Math.round(red / 4.0), (int) Math.round(green / 4.0), (int) Math.round(blue / 4.0))
+
+        def artFile = new File(out, 'drawable-nodpi/featherbook_private_art.png')
+        artFile.parentFile.mkdirs()
+        artFile.bytes = source.bytes
+        def writeRes = { String relative, String text ->
+            def target = new File(out, relative)
+            target.parentFile.mkdirs()
+            target.setText(text, 'UTF-8')
+        }
+        writeRes('values/ic_launcher_background.xml', """<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">${background}</color>
+</resources>
+""")
+        writeRes('drawable/ic_launcher_foreground.xml', '''<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:width="72dp" android:height="72dp" android:gravity="center">
+        <bitmap android:src="@drawable/featherbook_private_art" android:gravity="fill"/>
+    </item>
+</layer-list>
+''')
+        def legacySquare = '''<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/ic_launcher_background"/>
+        </shape>
+    </item>
+    <item android:width="108dp" android:height="108dp" android:gravity="center">
+        <bitmap android:src="@drawable/featherbook_private_art" android:gravity="fill"/>
+    </item>
+</layer-list>
+'''
+        def legacyRound = '''<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="@color/ic_launcher_background"/>
+        </shape>
+    </item>
+    <item android:width="76dp" android:height="76dp" android:gravity="center">
+        <bitmap android:src="@drawable/featherbook_private_art" android:gravity="fill"/>
+    </item>
+</layer-list>
+'''
+        writeRes('mipmap-anydpi/ic_launcher.xml', legacySquare)
+        writeRes('mipmap-anydpi/ic_launcher_round.xml', legacyRound)
+        writeRes('mipmap-mdpi/ic_launcher.xml', legacySquare)
+        writeRes('mipmap-mdpi/ic_launcher_round.xml', legacyRound)
+    }
+}
+tasks.named('preBuild').configure { dependsOn(prepareFeatherbookIcon) }
+
 dependencies {
     implementation 'androidx.compose.material:material-icons-extended:1.7.8'
     implementation 'androidx.activity:activity-compose:1.13.0'

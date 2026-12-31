@@ -105,7 +105,7 @@ import androidx.compose.ui.text.style.TextOverflow
         SettingsCard {
             InfoRow("当前书库", if(db.standalone)"本地书库" else db.vault.get(db.id)?.str("user").orEmpty().ifBlank{"服务器账号"})
             SettingDivider()
-            InfoRow("应用版本", "SIWU Reader ${BuildConfig.VERSION_NAME}")
+            InfoRow("应用版本", "${context.getString(R.string.app_name)} ${BuildConfig.VERSION_NAME}")
         }
 
         SettingsSectionLabel("界面")
