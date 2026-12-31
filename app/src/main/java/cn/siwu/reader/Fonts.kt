@@ -318,14 +318,7 @@ fun formatBytes(bytes: Long): String = when {
     else -> "$bytes B"
 }
 
-fun builtInFontName(index: Int): String = listOf("原书字体", "系统衬线", "系统黑体", "系统等宽").getOrElse(index) { "原书字体" }
-
-fun builtInFontFamily(index: Int): FontFamily = when (index) {
-    1 -> FontFamily.Serif
-    2 -> FontFamily.SansSerif
-    3 -> FontFamily.Monospace
-    else -> FontFamily.Default
-}
+fun builtInFontName(index: Int): String = ReaderFace.at(index).label
 
 fun fontLabel(config: JSONObject, store: FontStore): String {
     val id = config.str("fontId")
@@ -349,6 +342,14 @@ fun FontsPage(
     val uriHandler = LocalUriHandler.current
     val handler = remember { Handler(Looper.getMainLooper()) }
     var version by remember { mutableStateOf(0) }
+    val bundled by produceState<Map<ReaderFace, FontPreviewState>>(emptyMap(), context.assets) {
+        value = withContext(Dispatchers.IO) {
+            ReaderFace.entries.filter { it.asset != null }.associateWith { face ->
+                runCatching { FontFamily(Typeface.createFromAsset(context.assets, requireNotNull(face.asset))) }
+                    .fold({ FontPreviewState.Ready(it) }, { FontPreviewState.Unavailable })
+            }
+        }
+    }
     val customFonts = remember(version) { store.list() }
     val fontPreviews by produceState<Map<String, FontPreviewState>>(
         initialValue = emptyMap(),
@@ -501,31 +502,39 @@ fun FontsPage(
         }
         Text("当前：${fontLabel(config, store)}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
-        SettingsSectionLabel("系统字体")
+        SettingsSectionLabel("阅读字体")
         SettingsCard {
-            listOf("原书字体", "系统衬线", "系统黑体", "系统等宽").forEachIndexed { index, name ->
-                val selected = selectedId.isBlank() && config.optInt("font", 0) == index
-                val family = builtInFontFamily(index)
+            ReaderFace.entries.forEach { face ->
+                val selected = selectedId.isBlank() && config.optInt("font", 0) == face.slot
+                val sample = when (face) {
+                    ReaderFace.ORIGINAL -> null
+                    ReaderFace.MONO -> "Aa Bb  0123456789  iIlW"
+                    else -> FONT_PREVIEW_TEXT
+                }
+                val preview = when (face) {
+                    ReaderFace.MONO -> FontPreviewState.Ready(FontFamily.Monospace)
+                    else -> bundled[face] ?: FontPreviewState.Loading
+                }
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 64.dp)
-                        .selectable(selected = selected, role = Role.RadioButton) { chooseBuiltIn(index) }
+                    Modifier.fillMaxWidth().heightIn(min = if (sample == null) 48.dp else 68.dp)
+                        .selectable(selected = selected, role = Role.RadioButton) { chooseBuiltIn(face.slot) }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            name, fontSize = 16.sp, fontWeight = FontWeight.Medium, fontFamily = family,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            FONT_PREVIEW_TEXT, fontSize = 15.sp,
-                            fontFamily = family, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(face.label, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        if (sample != null) when (preview) {
+                            is FontPreviewState.Ready -> Text(
+                                sample, fontFamily = preview.family, fontSize = 18.sp,
+                                fontWeight = FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                            FontPreviewState.Loading -> Text("加载中…", fontSize = 13.sp)
+                            FontPreviewState.Unavailable -> Text("字体加载失败", color = MaterialTheme.colorScheme.error)
+                        }
                     }
                     RadioButton(selected = selected, onClick = null)
                 }
-                if (index < 3) SettingDivider()
+                if (face != ReaderFace.MONO) SettingDivider()
             }
         }
 

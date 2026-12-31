@@ -139,6 +139,11 @@ fun engine(ctx: Context, file: File, receive: (String, JSONObject) -> Unit): Web
                         return WebResourceResponse(if (path.endsWith("js")) "text/javascript" else "text/html", "utf-8", ctx.assets.open(path))
                     }
                 }
+                // A book cannot request arbitrary APK assets through the font endpoint.
+                val bundled = ReaderFace.forAsset(path)
+                if (bundled != null && url.encodedPath == "/$path" && url.query == null) {
+                    return WebResourceResponse("font/otf", null, ctx.assets.open(requireNotNull(bundled.asset)))
+                }
                 val fontPath = Regex("^fonts/([a-f0-9]{16})\\.(ttf|otf)$").matchEntire(path)
                 if (fontPath != null) {
                     val fontStore = FontStore(ctx)
@@ -204,16 +209,9 @@ fun Reader(
 
     LaunchedEffect(tone) { if (tone !in listOf(2, 4)) dayTone = tone }
 
-    // Only the portable font id is stored in config. The WebView receives an exact whitelisted URL
-    // for the registered app-private file and nothing else; missing files simply fall back.
+    // Resolve only after settings migration. The portable config keeps its existing slot and id.
     val engineConfig = remember(live, fontStore) {
-        JSONObject(live.toString()).apply {
-            val meta = fontStore.resolve(str("fontId"))
-            if (meta != null) {
-                put("fontUrl", "https://reader.invalid/fonts/" + meta.file)
-                put("fontFormat", if (meta.format == "otf") "opentype" else "truetype")
-            }
-        }
+        readerFontConfig(live, fontStore.resolve(live.str("fontId")))
     }
 
     fun command(type: String, arg: Any) {
