@@ -2,7 +2,7 @@
 
 QuillLeaf 是一款面向 Android 的简体中文 EPUB 阅读器。应用展示名在所有语言和启动器中统一为英文 **QuillLeaf**，界面文案保持简体中文。它不内置账号、远程书库或任何书籍：阅读内容来自用户自行导入的 EPUB，或来自用户主动连接的自托管 Grimmory 书库。
 
-本仓库是 **1.0.0-rc2 开放源代码候选**（versionCode 10）。仓库只提供源码和可复现的本地验证工具，不随附 APK、签名密钥或正式发行版本。`assembleRelease` 生成的正式包目前未签名。
+本仓库是 **1.0.0-rc3 开放源代码候选**（versionCode 11）。仓库只提供源码和可复现的本地验证工具，不随附 APK、签名密钥或正式发行版本。`assembleRelease` 生成的正式包目前未签名。
 
 ## 主要功能与范围
 
@@ -77,8 +77,8 @@ macOS / Linux：
 
 第一次构建会从 Google Maven、Maven Central 与 Gradle 分发站点获取依赖。构建产物位于：
 
-- 调试候选：`app/build/outputs/apk/debug/app-debug.apk`，applicationId `cn.siwu.reader.candidate`，versionCode 10，versionName `1.0.0-rc2`，使用 Android 调试证书签名。
-- 正式候选：`app/build/outputs/apk/release/app-release-unsigned.apk`，applicationId `cn.siwu.reader`，versionCode 10，versionName `1.0.0`，未签名。
+- 调试候选：`app/build/outputs/apk/debug/app-debug.apk`，applicationId `cn.siwu.reader.candidate`，versionCode 11，versionName `1.0.0-rc3`，使用 Android 调试证书签名。
+- 正式候选：`app/build/outputs/apk/release/app-release-unsigned.apk`，applicationId `cn.siwu.reader`，versionCode 11，versionName `1.0.0`，未签名。
 
 debug 网络配置只为 `127.0.0.1` 放行明文流量，便于通过本机端口转发测试；其他明文服务不受支持。不要把调试包当作正式发行包，也不要把 debug 证书当作生产签名。
 
@@ -104,7 +104,7 @@ debug 网络配置只为 `127.0.0.1` 放行明文流量，便于通过本机端�
 .\gradlew.bat clean testDebugUnitTest lintDebug lintRelease
 ```
 
-当前 61 项 JVM 单测覆盖卷序与筛选、登录地址边界、进度与 WebDAV/批注合并、分页布局、注释历史与交互状态，以及保色/单色分离、R3 精确识别、完成翻页计数、实体键路由/去重/清理和旧设置迁移；不能替代真机 UI 或真实服务器测试。
+当前 69 项 JVM 单测覆盖卷序与筛选、登录地址边界、进度队列/会话围栏与 WebDAV/批注合并、分页布局、注释历史与交互状态，以及保色/单色分离、R3 精确识别、完成翻页计数、实体键路由/去重/清理和旧设置迁移；不能替代真机 UI 或真实服务器测试。
 
 ### 离线浏览器回归
 
@@ -114,11 +114,13 @@ debug 网络配置只为 `127.0.0.1` 放行明文流量，便于通过本机端�
 python -m pip install playwright
 python tests/reader_browser.py
 python tests/reader_browser.py --annotations
+python tests/reader_cancel.py
+python tests/reader_perf.py --label public-run --out build/core-qa/perf.json
 ```
 
 默认启动 Chrome 通道。若只有 Edge，可在 PowerShell 中先执行 `$env:QUILLLEAF_BROWSER_CHANNEL = "msedge"` 再运行上述命令（macOS/Linux 使用 `QUILLLEAF_BROWSER_CHANNEL=msedge python ...`）。
 
-测试完全离线，使用 `tests/browser_fixture.py` 生成的三章合成 EPUB（原创测试文字与合成渐变图），不接触真实账号、真实书库或私人图片。脚本通过 `https://reader.invalid/` 提供本地静态资源、拦截并中止所有外部请求，检查分页留白/裁字、可变选区不误翻页、CFI 重排锚点、竖排/Ruby、外部资源阻断，以及墨水屏保色、显式单色、减少动画和仅真实完成翻页计数的行为；`--annotations` 运行批注回归。截图和临时结果只写入被忽略的 `build/core-qa/`，不应提交或发布。
+测试完全离线，使用 `tests/browser_fixture.py` 生成的三章合成 EPUB（原创测试文字与合成渐变图），不接触真实账号、真实书库或私人图片。脚本通过 `https://reader.invalid/` 提供本地静态资源、拦截并中止所有外部请求，检查分页留白/裁字、可变选区不误翻页、CFI 重排锚点、竖排/Ruby、外部资源阻断，以及墨水屏保色、显式单色、减少动画和仅真实完成翻页计数的行为；`--annotations` 运行批注回归。`reader_cancel.py` 检查章节边界动画被布局重排取消后不跨章、不误计翻页并释放锁；`reader_perf.py` 在相同合成内容上输出本地 JSON 翻页/帧节奏报告。截图和临时结果只写入被忽略的 `build/`，不应提交或发布。
 
 ### 可选 ADB 辅助工具
 
@@ -138,20 +140,20 @@ python tests/device_harness.py --serial <设备序列号> --adb <adb可执行文
 调试候选（未压缩资源布局）：
 
 ```powershell
-python tests/check_apk.py --mode art-free --apk app/build/outputs/apk/debug/app-debug.apk --expect-package cn.siwu.reader.candidate --expect-version-code 10 --expect-version-name 1.0.0-rc2 --expect-debug-signer --expect-min-sdk 28 --expect-target-sdk 35 --forbid-label Featherbook --forbid-label 羽书 --forbid-resource-text Featherbook --forbid-resource-text 羽书
+python tests/check_apk.py --mode art-free --apk app/build/outputs/apk/debug/app-debug.apk --expect-package cn.siwu.reader.candidate --expect-version-code 11 --expect-version-name 1.0.0-rc3 --expect-debug-signer --expect-min-sdk 28 --expect-target-sdk 35 --forbid-label Featherbook --forbid-label 羽书 --forbid-resource-text Featherbook --forbid-resource-text 羽书
 ```
 
 正式候选（release 资源名称会缩短，并跳过签名校验）：
 
 ```powershell
-python tests/check_apk.py --mode art-free --allow-optimized-resources --skip-signing --apk app/build/outputs/apk/release/app-release-unsigned.apk --expect-package cn.siwu.reader --expect-version-code 10 --expect-version-name 1.0.0 --expect-min-sdk 28 --expect-target-sdk 35 --forbid-label Featherbook --forbid-label 羽书 --forbid-resource-text Featherbook --forbid-resource-text 羽书
+python tests/check_apk.py --mode art-free --allow-optimized-resources --skip-signing --apk app/build/outputs/apk/release/app-release-unsigned.apk --expect-package cn.siwu.reader --expect-version-code 11 --expect-version-name 1.0.0 --expect-min-sdk 28 --expect-target-sdk 35 --forbid-label Featherbook --forbid-label 羽书 --forbid-resource-text Featherbook --forbid-resource-text 羽书
 ```
 
 两者都会检查包名、版本、双语标签、启动器资源、SDK 范围和私用图标标记；调试候选还会核对 v2 调试签名与原创矢量资源。`--mode personal --private-source <本地方形 PNG> --expect-private-px <像素>` 可用于本机核对显式传入的调试图标，但成果不应发布。
 
 ## 正式签名与发布
 
-此候选**没有配置 release `signingConfig`**，因此 `assembleRelease` 有意输出未签名 APK。维护者在正式分发前应使用与 Android Debug 密钥完全分离的受控 release 密钥，在本地或受保护的 CI 中通过安全通道注入；密钥库、口令、备份和恢复码不能提交到 Git、写入日志或随 APK 发布。应独立记录公开证书指纹，保持 `cn.siwu.reader` 包名与 versionCode 单调递增，并在受信环境验证签名、升级安装和备份恢复。本次准备没有生成、读取或使用真实签名密钥，也没有创建 GitHub 仓库、push 或发布 release。
+此候选**没有配置 release `signingConfig`**，因此 `assembleRelease` 有意输出未签名 APK。维护者在正式分发前应使用与 Android Debug 密钥完全分离的受控 release 密钥，在本地或受保护的 CI 中通过安全通道注入；密钥库、口令、备份和恢复码不能提交到 Git、写入日志或随 APK 发布。应独立记录公开证书指纹，保持 `cn.siwu.reader` 包名与 versionCode 单调递增，并在受信环境验证签名、升级安装和备份恢复。本次 rc3 源码准备没有生成、读取或使用真实签名密钥，也没有发布签名 APK 或 GitHub Release。
 
 ## 许可与第三方组件
 
