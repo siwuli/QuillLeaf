@@ -24,7 +24,33 @@ let prefs, marks, ready = false, moved = false, selection, restoredPercent = nul
 let previousSection = null, lastSection = 0, chapters = []
 let stableCfi = "", generation = 0
 let lastCfi = '', lastSave = '', moveStartCfi = '', reflow
-let fontProbeKey = ''
+// Use a separate CSS family for each actual file. Replacing a single face under the
+// same name can leave a previous face visible while Android WebView reflows.
+const faceName = url => 'Siwu_' + url.split('/').pop().replace(/[^a-zA-Z0-9]/g, '_')
+const textNodes = 'p,div,li,blockquote,span,ruby,rb,rt,em,strong,b,i,a,h1,h2,h3,h4,h5,h6,td,th,figcaption'
+const inlineFamilies = new WeakMap()
+function applyTextFace(doc, family) {
+    if (!doc?.body) return
+    let originals = inlineFamilies.get(doc)
+    if (originals) {
+        for (const [element, value] of originals) element.style.setProperty('font-family', value, 'important')
+        inlineFamilies.delete(doc)
+    }
+    if (!family) return
+    // An inline !important declaration wins over the stylesheet. Preserve it for
+    // the Original option. Only touch the in-memory publication document.
+    originals = new Map()
+    for (const el of doc.querySelectorAll('[style]')) {
+        if (!el.matches('body,' + textNodes) || el.style.getPropertyPriority('font-family') !== 'important') continue
+        originals.set(el, el.style.getPropertyValue('font-family'))
+        el.style.setProperty('font-family', family, 'important')
+    }
+    if (originals.size) inlineFamilies.set(doc, originals)
+}
+function selectedFamily() {
+    const base = ['', 'serif', 'sans-serif', 'monospace'][prefs.font] || ''
+    return prefs.fontUrl ? "'" + faceName(prefs.fontUrl) + "'" + (base ? ', ' + base : '') : base
+}
 const scrolling = () => prefs.scroll && !prefs.ink
 const signal = () => {
     if (!ready) return
@@ -53,13 +79,13 @@ function renderSignature(value) {
 }
 function paint() {
     const r = view.renderer
-    const { ink, tone, font, size, height, space, bold, vertical } = prefs
+    const { ink, tone, size, height, space, bold, vertical } = prefs
     const edge = Math.max(22, prefs.edge)
     const [paper, text] = ink ? ['#fff', '#000'] : (PAPER[tone] || PAPER[0])
     const fontUrl = prefs.fontUrl || ''
     const fontFormat = prefs.fontFormat || 'truetype'
-    const baseFamily = ['', 'serif', 'sans-serif', 'monospace'][font] || ''
-    const family = fontUrl ? `'SiwuCustom'${baseFamily ? ', ' + baseFamily : ''}` : baseFamily
+    const family = selectedFamily()
+    for (const { doc } of r.getContents?.() ?? []) applyTextFace(doc, family)
     const weight = prefs.weight ?? (prefs.bold ? 3 : 0)
     const weightCss = WEIGHTS[weight] ?? (prefs.bold ? 700 : 400)
     document.body.style.background = paper
@@ -71,14 +97,15 @@ function paint() {
     r.setAttribute('gap', Math.min(20, prefs.edge * 100 / innerWidth) + '%')
     r.setAttribute('max-column-count', innerWidth >= 840 ? '2' : '1')
     const fontRule = fontUrl
-        ? `@font-face{font-family:'SiwuCustom';src:url("${fontUrl}") format("${fontFormat}");font-display:swap;}`
+        ? `@font-face{font-family:'${faceName(fontUrl)}';src:url("${fontUrl}") format("${fontFormat}");font-display:swap;}`
         : ''
     r.setStyles?.(`
         ${fontRule}
         :root,body { background:${paper}!important; color:${text}!important; font-size:${size}px!important;
             ${vertical ? 'writing-mode:vertical-rl!important;' : ''} }
-        body,p,li,blockquote { ${family ? 'font-family:' + family + '!important;' : ''}
-            font-weight:${weightCss}!important;
+        ${family ? ':root body, :root body :is(' + textNodes + ') {font-family:' + family + '!important;}' : ''}
+        body,p,li,blockquote {
+            ${family || weight ? 'font-weight:' + weightCss + '!important;' : ''}
             ${height > 10 ? 'line-height:' + Math.max(1.1, height / 10) + '!important;' : ''} }
         ${space ? 'p { margin-block-end:' + space / 10 + 'em!important; }' : ''}
         ${ink || tone === 2 || tone === 4 ? 'p,span,div,a,h1,h2,h3,rt {color:inherit!important;background-color:transparent!important;}' : ''}
@@ -88,36 +115,27 @@ function paint() {
     `)
     r.render?.()
 }
-async function preloadFont() {
-    const url = prefs.fontUrl || ''
-    const format = prefs.fontFormat || 'truetype'
-    if (!url) {
-        fontProbeKey = ''
-        return
-    }
-    const key = url + '|' + format
-    if (fontProbeKey === key) return
-    try {
-        const face = new FontFace('SiwuFontProbe', `url("${url}") format("${format}")`)
-        await Promise.race([face.load(), new Promise(resolve => setTimeout(resolve, 2500))])
-        fontProbeKey = key
-        console.log('SiwuFont loaded ' + (prefs.fontId || ''))
-    } catch (e) {
-        console.log('SiwuFont fallback ' + String(e).slice(0, 80))
-    }
-}
+// Wait for the face used in the actual chapter. A second FontFace probe in
+// the outer window allocates another full CJK font without verifying the text.
 async function waitDocumentFonts() {
-    if (!prefs.fontUrl) return
+    const url = prefs.fontUrl
+    if (!url) return
+    const family = faceName(url)
     const docs = view.renderer.getContents().map(item => item.doc).filter(doc => doc?.fonts)
     if (!docs.length) return
     await Promise.race([
         Promise.all(docs.map(async doc => {
             try {
-                await doc.fonts.load('16px SiwuCustom', '测试')
+                const loaded = await doc.fonts.load('16px ' + family, '山川异域')
                 await doc.fonts.ready
-            } catch (e) {}
+                if (prefs.fontUrl !== url || !doc.defaultView) return
+                if (!loaded.some(face => face.status === 'loaded')) throw new Error('face unavailable')
+                console.log('SiwuFont document ready ' + family)
+            } catch {
+                if (prefs.fontUrl === url) console.log('SiwuFont document fallback ' + family)
+            }
         })),
-        new Promise(resolve => setTimeout(resolve, 2500)),
+        new Promise(resolve => setTimeout(resolve, 3500)),
     ])
 }
 function toc(items, depth = 0) {
@@ -205,7 +223,10 @@ function gestures(doc, index) {
     })
 }
 view.addEventListener('click', e => { if (ready) tap(e.clientX / innerWidth, e.clientY / innerHeight) })
-view.addEventListener('load', e => gestures(e.detail.doc, e.detail.index))
+view.addEventListener('load', e => {
+    applyTextFace(e.detail.doc, selectedFamily())
+    gestures(e.detail.doc, e.detail.index)
+})
 view.addEventListener('external-link', e => e.preventDefault())
 view.addEventListener('draw-annotation', ({ detail: { draw } }) => draw(Overlayer.highlight, { color: prefs.ink ? 'gray' : '#e6b647' }))
 view.addEventListener('create-overlay', () => {
@@ -257,7 +278,6 @@ async function start({ config, location, bookmarks }) {
 
     send('toc', toc(view.book.toc))
     buildChapters()
-    await preloadFont()
     paint()
     if (location.cfi && location.cfi.startsWith('epubcfi(')) {
         restoredPercent = location.percentage
@@ -269,6 +289,7 @@ async function start({ config, location, bookmarks }) {
         else await view.init({ showTextStart: false })
     }
     await waitDocumentFonts()
+    if (prefs.fontUrl && lastCfi && location.cfi?.startsWith('epubcfi(')) await view.goTo(location.cfi)
     const signature = [innerWidth, innerHeight, prefs.size, prefs.edge, prefs.space, prefs.height, prefs.font, prefs.bold, prefs.vertical, prefs.weight ?? 0, prefs.fontId || ''].join('/')
     // Same device only. Some vertical image ranges begin on the previous page.
     if (!scrolling() && !view.isFixedLayout && location.signature === signature && location.page) {
@@ -296,8 +317,6 @@ function scheduleReflow(anchor) {
     reflow.timer = setTimeout(async () => {
         if (current !== generation) return
         try {
-            await preloadFont()
-            if (current !== generation) return
             await waitDocumentFonts()
             if (current !== generation) return
             if (anchor) await view.goTo(anchor)
