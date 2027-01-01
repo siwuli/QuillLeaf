@@ -384,7 +384,6 @@ fun Reader(
         row.nav = value.optInt("nav", -1)
         row.range = value.optInt("range", -1)
         row.waitFrame = value.optInt("waitFrame", -1)
-        if (changed) (view as? ReadingWebView)?.observeTurn(row)
         return row
     }
     fun handle(type: String, msg: JSONObject) {
@@ -421,6 +420,7 @@ fun Reader(
             "turnBegin" -> if (screen.traceEnabled) {
                 val v = view as? ReadingWebView ?: return
                 val payload = msg.optJSONObject("value") ?: return
+                v.drawSamples.clear() // A future input must not supply the preceding draw time.
                 val id = payload.optInt("id")
                 val row = if (id < 0) screen.timings.touch(id, v.lastUp, v.lastDispatch)
                     else screen.timings.find(id) ?: return
@@ -431,7 +431,13 @@ fun Reader(
             "turned" -> msg.optJSONObject("value")?.let {
                 if (it.optBoolean("changed")) {
                     val sample = finishTrace(it.optJSONObject("trace"), true)
-                    screen.completedTurn(view, it.optBoolean("chapterChanged"), it.optBoolean("picture"), sample)
+                    val web = view as? ReadingWebView ?: return
+                    val chapter = it.optBoolean("chapterChanged")
+                    val picture = it.optBoolean("picture")
+                    val direct = it.optBoolean("staticPage") && screen.fastPages
+                    web.presentPage(direct, sample) {
+                        screen.completedTurn(web, chapter, picture, sample)
+                    }
                 }
             }
             "interaction" -> msg.optJSONObject("value")?.let {
@@ -465,7 +471,7 @@ fun Reader(
     DisposableEffect(lifecycleOwner, progress) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP && !progress.flush(2000L)) {
-                Log.w("QuillLeaf", "Reading progress flush timed out while stopping ${b.key}")
+                Log.w("QuillLeaf", "Reading progress flush timed out while stopping")
                 mainHandler.post { toast("进度保存失败，请检查存储空间") }
             }
         }
@@ -477,9 +483,13 @@ fun Reader(
         onDispose {
             // A reader visit only retires its own session. The Store-owned,
             // per-book queue remains available to the next visit.
-            (view as? ReadingWebView)?.messenger?.deactivate()
+            (view as? ReadingWebView)?.apply {
+                messenger?.deactivate()
+                messenger = null
+                drawSamples.clear()
+            }
             if (!progress.closeAndFlush(2000L)) {
-                Log.w("QuillLeaf", "Reading progress flush failed while closing ${b.key}")
+                Log.w("QuillLeaf", "Reading progress flush failed while closing")
                 mainHandler.post { toast("进度保存失败，请检查存储空间") }
             }
             activity.readerKeySession = null
@@ -514,6 +524,7 @@ fun Reader(
             ReaderKeySession(
                 { forward, input, dispatch ->
                     if (screen.traceEnabled) {
+                        (view as? ReadingWebView)?.drawSamples?.clear()
                         val sample = screen.timings.key(input, dispatch, android.os.SystemClock.uptimeMillis())
                         command("turn", JSONObject().put("forward", forward).put("id", sample.id))
                     } else command("turn", forward)

@@ -49,14 +49,27 @@ internal class TurnSample(val id: Int, val input: Long, val dispatch: Long, val 
     }
 }
 
-internal fun ReadingWebView.observeTurn(sample: TurnSample) {
-    if (!isAttachedToWindow || !tracing) return
-    postVisualStateCallback(sample.id.toLong(), object : WebView.VisualStateCallback() {
+/**
+ * Do not block the next JS command. A static move has no scroll animation
+ * invalidating the host: explicitly draw the updated tree once it is available.
+ * The callback and Canvas draw are not evidence of panel completion.
+ */
+internal fun ReadingWebView.presentPage(staticPage: Boolean, sample: TurnSample?, ready: () -> Unit) {
+    if (!isAttachedToWindow || messenger == null) return
+    if (!staticPage && sample == null) {
+        ready()
+        return
+    }
+    postVisualStateCallback(sample?.id?.toLong() ?: 0L, object : WebView.VisualStateCallback() {
         override fun onComplete(requestId: Long) {
-            if (tracing && isAttachedToWindow) {
+            if (!isAttachedToWindow || messenger == null) return
+            if (sample != null && tracing) {
                 sample.visual = SystemClock.uptimeMillis()
                 if (drawSamples.size < 12) drawSamples.add(sample)
             }
+            // Keep the Android invalidation inside the reader, never the window.
+            if (staticPage) invalidate()
+            ready()
         }
     })
 }

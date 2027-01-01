@@ -612,14 +612,21 @@ export class Paginator extends HTMLElement {
                     this.#scrollToAnchor(selRange)
                 }
             })
-            doc.addEventListener('focusin', e => this.scrolled ? null :
-                // NOTE: `requestAnimationFrame` is needed in WebKit
+            // Clicking a link can navigate before its deferred focus reveal.
+            // Do not let that reveal send us back from the destination.
+            let focusVersion = 0
+            doc.addEventListener('click', e => {
+                if (e.target.closest?.('a[href]')) focusVersion++
+            }, true)
+            doc.addEventListener('focusin', e => {
+                if (this.scrolled) return
+                const version = ++focusVersion
+                // WebKit requires a frame boundary for focus.
                 requestAnimationFrame(() => {
-                    // A page key may blur an auto-focused link before this frame.
-                    // Never move the reader for a retired document or stale focus.
-                    if (doc === this.#view?.document && doc.activeElement === e.target)
+                    if (version === focusVersion && doc === this.#view?.document && doc.activeElement === e.target)
                         this.#scrollToAnchor(e.target)
-                }))
+                })
+            })
         })
 
         this.#mediaQueryListener = () => {
@@ -673,7 +680,11 @@ export class Paginator extends HTMLElement {
         }
         this.#view = new View({
             container: this,
-            onExpand: () => this.#scrollToAnchor(this.#anchor),
+            onExpand: () => {
+                // The previous view's anchor must not relocate a new static
+                // chapter before #display applies its actual destination.
+                if (!this.#loadingStaticSection) this.#scrollToAnchor(this.#anchor)
+            },
         })
         this.#container.append(this.#view.element)
         return this.#view
@@ -1056,6 +1067,7 @@ export class Paginator extends HTMLElement {
         }
         this.dispatchEvent(new CustomEvent('relocate', { detail }))
     }
+    #loadingStaticSection = false
     async #display(promise) {
         const { index, src, anchor, onLoad, select } = await promise
         this.#index = index
@@ -1073,7 +1085,12 @@ export class Paginator extends HTMLElement {
                 onLoad?.({ doc, index })
             }
             const beforeRender = this.#beforeRender.bind(this)
-            await view.load(src, afterLoad, beforeRender)
+            this.#loadingStaticSection = this.staticPages && this.#locked
+            try {
+                await view.load(src, afterLoad, beforeRender)
+            } finally {
+                this.#loadingStaticSection = false
+            }
             this.dispatchEvent(new CustomEvent('create-overlayer', {
                 detail: {
                     doc: view.document, index,
@@ -1122,6 +1139,8 @@ export class Paginator extends HTMLElement {
         }
         if (this.atStart) return Promise.resolve({ shouldGo: false, cancelled: false })
         const page = this.page - 1
+        // Keep the last real column until the adjacent section is available.
+        if (this.staticPages && page <= 0) return Promise.resolve({ shouldGo: true, cancelled: false })
         return this.#scrollToPage(page, 'page', true).then(committed => ({
             shouldGo: committed && page <= 0, cancelled: !committed,
         }))
@@ -1137,6 +1156,7 @@ export class Paginator extends HTMLElement {
         if (this.atEnd) return Promise.resolve({ shouldGo: false, cancelled: false })
         const page = this.page + 1
         const pages = this.pages
+        if (this.staticPages && page >= pages - 1) return Promise.resolve({ shouldGo: true, cancelled: false })
         return this.#scrollToPage(page, 'page', true).then(committed => ({
             shouldGo: committed && page >= pages - 1, cancelled: !committed,
         }))

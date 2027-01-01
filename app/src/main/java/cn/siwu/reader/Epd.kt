@@ -248,8 +248,10 @@ class ScreenPolicy(ctx: Context) {
         }
         sample?.refresh = "pending"
         val force = (chapterChanged && chapter) || (image && picture)
+        // Run after the scheduled traversal, not from its animation phase.
         view.postOnAnimation {
-            if (view.isAttachedToWindow && view.hasWindowFocus() && supported) {
+            view.post {
+                if (!view.isAttachedToWindow || !view.hasWindowFocus() || !supported) return@post
                 sample?.refresh = if (intervalEffective == 0) "sys" else "skip"
                 counter.onCompleted(true, intervalEffective, force) {
                     val start = android.os.SystemClock.uptimeMillis()

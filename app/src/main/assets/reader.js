@@ -133,7 +133,7 @@ const performTurn = async (forward, trace) => {
         // restored page can be reconciled after that layout settles.
         invalidateStartupTarget()
         if (trace) trace.changed = true
-        send('turned', { changed: true, trace, forward, cfi: after, chapterChanged: lastTurnChapter, picture: lastTurnPicture })
+        send('turned', { changed: true, staticPage: staticMode(), trace, forward, cfi: after, chapterChanged: lastTurnChapter, picture: lastTurnPicture })
         return true
     }
     moved = false
@@ -204,7 +204,7 @@ function paint() {
     const { ink, tone, size, height, space, bold, vertical } = prefs
     const eink = !!prefs.eink
     const turnAnim = Number(prefs.turnAnim)
-    const turnDuration = eink || staticMode() ? 0 : turnAnim === 2 ? 240 : turnAnim === 1 ? 140 : 0
+    const turnDuration = eink || (prefs.fastPages && !scrolling() && !view.isFixedLayout) ? 0 : turnAnim === 2 ? 240 : turnAnim === 1 ? 140 : 0
     const edge = Math.min(prefs.edge, innerWidth / 4)
     const [paper, text] = ink ? ['#fff', '#000'] : (PAPER[tone] || PAPER[0])
     const fontUrl = prefs.fontUrl || ''

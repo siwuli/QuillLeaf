@@ -66,6 +66,7 @@ internal class ReadingWebView(context: Context): WebView(context) {
     var lastDispatch = 0L
     val drawSamples = mutableListOf<TurnSample>()
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+        if (tracing && event.actionMasked == android.view.MotionEvent.ACTION_DOWN) drawSamples.clear()
         if (tracing && event.actionMasked == android.view.MotionEvent.ACTION_UP) {
             lastUp = event.eventTime
             lastDispatch = android.os.SystemClock.uptimeMillis()
