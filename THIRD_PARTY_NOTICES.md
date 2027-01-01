@@ -24,8 +24,12 @@
 |---|---|---|---|
 | `app/src/main/assets/typefaces/NotoSerifCJKsc-Regular.otf` | Noto Serif CJK SC Regular 2.003 | © 2017-2024 Adobe | [notofonts/noto-cjk](https://github.com/notofonts/noto-cjk/tree/f8d157532fbfaeda587e826d4cd5b21a49186f7c)，SIL OFL 1.1 |
 | `app/src/main/assets/typefaces/NotoSansCJKsc-Regular.otf` | Noto Sans CJK SC Regular 2.004 | © 2014-2021 Adobe | [notofonts/noto-cjk](https://github.com/notofonts/noto-cjk/tree/f8d157532fbfaeda587e826d4cd5b21a49186f7c)，SIL OFL 1.1 |
+| `app/src/main/assets/typefaces/QuillLeafTextSerif-Regular.otf` | QuillLeaf Text Serif Regular（Noto Serif 2.003 的常用字子集修改版） | © 2017-2024 Adobe（保留） | 同上上游提交的 OFL 衍生子集，SIL OFL 1.1 |
+| `app/src/main/assets/typefaces/QuillLeafTextSans-Regular.otf` | QuillLeaf Text Sans Regular（Noto Sans 2.004 的常用字子集修改版） | © 2014-2021 Adobe（保留） | 同上上游提交的 OFL 衍生子集，SIL OFL 1.1 |
 
-两份字体为上述上游提交的完整未修改 OTF；完整许可证与来源摘要分别保留在 `app/src/main/assets/typefaces/OFL.txt` 与 `app/src/main/assets/typefaces/NOTICE.txt`，OFL 1.1 全文见第 4.4 节。字体不得按 MIT 再许可，保留字体名称与版权声明，不得使用保留字体名发布修改版。
+两份 Noto 原件为上述上游提交的完整未修改 OTF。`QuillLeafTextSerif-Regular.otf` 与 `QuillLeafTextSans-Regular.otf` 是从对应原件生成的常用字子集，属于 **SIL OFL 1.1** 下的修改版本：保留原始 Adobe 版权声明，改用 QuillLeaf Text 独立字体名，不按 MIT 再许可。完整许可证与来源摘要分别保留在 `app/src/main/assets/typefaces/OFL.txt` 与 `app/src/main/assets/typefaces/NOTICE.txt`，OFL 1.1 全文见第 4.4 节。
+
+`typefaces/NOTICE.txt` 记录两份原件与两份子集的 SHA-256、精确上游来源、许可链接和生成说明。子集由仓库内 `tests/build_text_faces.py` 在 Python 3.12 与 FontTools 4.61.1 下离线重建：只读取仓库内完整原件与固定码点集合，包含常用汉字、假名、标点及全部布局特性，并校验字形覆盖与横竖度量；不读取用户字体、书籍内容，也不访问网络。完整原件同时用于生僻字回退和子集重建，必须保留。字体不得按 MIT 再许可；修改版本保留版权声明并遵守 OFL 的保留字体名要求，不得以原上游字体名发布修改版。
 
 ### 1.4 AndroidX、Kotlin、JetBrains、Guava 与 JSpecify 运行时组件
 

@@ -187,10 +187,10 @@ fun engine(
                     }
                 }
                 // A book cannot request arbitrary APK assets through the font endpoint.
-                val bundled = ReaderFace.forAsset(path)
-                if (bundled != null && url.encodedPath == "/$path" && url.query == null) {
-                    startupMark("fontRequest")
-                    return WebResourceResponse("font/otf", null, ctx.assets.open(requireNotNull(bundled.asset)))
+                val bundled = ReaderFace.forAsset(path) != null || ReaderFace.isTextAsset(path)
+                if (bundled && url.encodedPath == "/$path" && url.query == null) {
+                    startupMark(if (ReaderFace.isTextAsset(path)) "textRequest" else "fontRequest")
+                    return WebResourceResponse("font/otf", null, ctx.assets.open(path))
                 }
                 val fontPath = Regex("^fonts/([a-f0-9]{16})\\.(ttf|otf)$").matchEntire(path)
                 if (fontPath != null) {

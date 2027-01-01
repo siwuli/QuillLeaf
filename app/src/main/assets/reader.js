@@ -54,9 +54,16 @@ function applyTextFace(doc, family) {
     }
     if (originals.size) inlineFamilies.set(doc, originals)
 }
+// The compact face is derived from the exact corresponding full face.
+// Only the two shipped fonts are eligible. Custom fonts always use their own file.
+function textFace(url) {
+    const match = /^https:\/\/reader\.invalid\/typefaces\/Noto(Serif|Sans)CJKsc-Regular\.otf$/.exec(url)
+    return match ? 'https://reader.invalid/typefaces/QuillLeafText' + match[1] + '-Regular.otf' : ''
+}
 function selectedFamily() {
     const base = ['', 'serif', 'sans-serif', 'monospace'][prefs.font] || ''
-    return prefs.fontUrl ? "'" + faceName(prefs.fontUrl) + "'" + (base ? ', ' + base : '') : base
+    const fonts = [textFace(prefs.fontUrl), prefs.fontUrl].filter(Boolean)
+    return [...fonts.map(url => "'" + faceName(url) + "'"), base].filter(Boolean).join(', ')
 }
 const scrolling = () => prefs.scroll
 const signal = (invalidate = true) => {
@@ -184,9 +191,9 @@ function paint() {
     r.setAttribute('margin', '0px')
     r.setAttribute('gap', edge * 100 / (innerWidth + (scrolling() ? edge : 0)) + '%')
     r.setAttribute('max-column-count', innerWidth >= 840 ? '2' : '1')
-    const fontRule = fontUrl
-        ? `@font-face{font-family:'${faceName(fontUrl)}';src:url("${fontUrl}") format("${fontFormat}");font-display:swap;}`
-        : ''
+    const fontRule = [textFace(fontUrl), fontUrl].filter(Boolean).map(url =>
+        `@font-face{font-family:'${faceName(url)}';src:url("${url}") format("${fontFormat}");font-display:swap;}`
+    ).join('\n')
     r.setStyles?.(`
         ${fontRule}
         :root,body { background:${paper}!important; color:${text}!important; font-size:${size}px!important;
@@ -209,7 +216,7 @@ function paint() {
 async function waitDocumentFonts() {
     const url = prefs.fontUrl
     if (!url) return
-    const family = faceName(url)
+    const family = faceName(textFace(url) || url)
     const docs = view.renderer.getContents().map(item => item.doc).filter(doc => doc?.fonts)
     if (!docs.length) return
     await Promise.race([

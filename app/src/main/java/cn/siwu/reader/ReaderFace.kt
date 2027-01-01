@@ -11,6 +11,8 @@ enum class ReaderFace(val slot: Int, val label: String, val asset: String? = nul
 
     companion object {
         fun at(slot: Int) = entries.firstOrNull { it.slot == slot } ?: ORIGINAL
+        fun isTextAsset(path: String) =
+            path == "typefaces/QuillLeafTextSerif-Regular.otf" || path == "typefaces/QuillLeafTextSans-Regular.otf"
         fun forAsset(path: String) = entries.firstOrNull { it.asset == path }
     }
 }

@@ -13,3 +13,12 @@ https://github.com/notofonts/noto-cjk/blob/f8d157532fbfaeda587e826d4cd5b21a49186
 These unmodified fonts are distributed under the SIL Open Font License 1.1.
 See OFL.txt in this directory. The license text is identical in both upstream directories (Serif/LICENSE and Sans/LICENSE).
 SHA-256 6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2
+
+QuillLeaf Text Serif Regular and QuillLeaf Text Sans Regular
+Modified subsets of the two corresponding originals above, under the same
+SIL Open Font License 1.1 (OFL.txt). Original Adobe copyrights retained.
+Reproducible with tests/build_text_faces.py using FontTools 4.61.1.
+Regular text uses these subsets first, with the complete originals retained
+for fallback. No user-supplied fonts or publication data enter the subsets.
+Serif SHA-256 f1be106605b7be93e66b15a008f9b7dc7e99823f6e608315319ff999ffeb8698
+Sans  SHA-256 db5662188a20792b9a3e6b5fadf9f0d99ccd5b5c7537f3432cf756e6e27499f2
