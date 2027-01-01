@@ -602,6 +602,183 @@ def anchor_checks(page):
     print('anchor and selection relocations update visible page/CFI/footer with no save or turn')
 
 
+def startup_checks(page):
+    """Android can expose a short viewport before system bars hide on reopen."""
+    page.set_viewport_size(dict(width=360,height=578))
+    config=dict(cfg,fastPages=True,eink=False,keys=True)
+
+    def status():
+        return page.evaluate("""() => {
+            const v=document.querySelector('foliate-view'), r=v.renderer;
+            const places=msgs.filter(m=>m.type==='place');
+            return {page:r.page,pages:r.pages-2,live:v.lastLocation?.cfi,
+                last:places.at(-1)?.value,saves:places.filter(m=>m.value.save).length,
+                turns:msgs.filter(m=>m.type==='turned'&&m.value.changed).length};
+        }""")
+
+    start(page,config=config)
+    for _ in range(5):
+        command(page,'turn',True)
+        page.wait_for_timeout(180)
+    opened=status()
+    place=opened['last']
+    assert opened['page']==6 and place and place['save'], opened
+    target_page=opened['page']
+    target_total=opened['pages']
+    target_cfi=place['cfi']
+    target_label=place['page']
+    location={k:place[k] for k in ('cfi','href','percentage','page','signature')}
+
+    # The bars-visible viewport is too short for the saved full-height layout.
+    # It must not publish the transient first character as a new page, and
+    # retracting the bars must return to the persisted page without a save/turn.
+    page.set_viewport_size(dict(width=360,height=490))
+    start(page,config=config,location=location)
+    short=status()
+    assert short['page']!=target_page, short
+    assert short['pages']!=target_total and short['last']['signature']!=location['signature'], short
+    assert short['saves']==short['turns']==0 and short['last']['save'] is False, short
+    page.set_viewport_size(dict(width=360,height=578))
+    until(page,
+          "document.querySelector('foliate-view').renderer.page === %d && "
+          "msgs.filter(m=>m.type==='place').at(-1)?.value.cfi === %s && "
+          "msgs.filter(m=>m.type==='place').at(-1)?.value.page === %s && "
+          "msgs.filter(m=>m.type==='place').at(-1)?.value.signature === %s && "
+          "msgs.filter(m=>m.type==='place').at(-1)?.value.save === false" %
+          (target_page,json.dumps(target_cfi),json.dumps(target_label),json.dumps(location['signature'])),
+          5000)
+    page.wait_for_timeout(160)
+    restored=status()
+    assert restored['page']==target_page, restored
+    assert restored['live']==target_cfi, restored
+    assert restored['last']['cfi']==target_cfi and restored['last']['page']==target_label, restored
+    assert restored['last']['signature']==location['signature'] and not restored['last']['save'], restored
+    assert restored['saves']==restored['turns']==0, restored
+    print('startup short viewport %d / %d -> bars hidden %s; CFI exact; saves=0 turns=0' %
+          (short['page'],short['pages'],target_label))
+
+    # One native pagination key right after reopening at page 6 advances exactly
+    # one page. WebView's incidental first-footnote focus must not rewind it.
+    for before in (True,False):
+        start(page,config=config,location=location)
+        check=page.evaluate("""async before => {
+            const v=document.querySelector('foliate-view'), r=v.renderer;
+            const doc=r.getContents()[0].doc, link=doc.querySelector('a[href]');
+            const focus=()=>link.focus({preventScroll:true});
+            if(before) focus();
+            const pending=reader('turn',true);
+            if(!before) focus();
+            await pending;
+            await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+            const places=msgs.filter(m=>m.type==='place'), saved=places.filter(m=>m.value.save);
+            return {page:r.page,label:places.at(-1)?.value.page,linkFocused:doc.activeElement===link,
+                saves:saved.length,turns:msgs.filter(m=>m.type==='turned'&&m.value.changed).length,
+                saved:saved.at(-1)?.value,live:v.lastLocation?.cfi};
+        }""",before)
+        assert check['page']==target_page+1, check
+        assert check['label']==f"{target_page+1} / {target_total}", check
+        assert not check['linkFocused'], check
+        assert check['saves']==check['turns']==1, check
+        assert check['saved']['cfi']==check['live'] and check['saved']['page']==check['label'], check
+    print('reopen %s: one pagination key with footnote focus before/during -> %d / %d; saves=1 turns=1' %
+          (target_label,target_page+1,target_total))
+
+    # WebView can move focus a frame before the page key reaches the bridge.
+    # Static columns must not even transiently disclose the footnote column.
+    start(page,config=config,location=location)
+    separated=page.evaluate("""async () => {
+        const v=document.querySelector('foliate-view'), r=v.renderer;
+        const doc=r.getContents()[0].doc, link=doc.querySelector('a[href]');
+        const base=r.page, cfi=v.lastLocation?.cfi, pages=[];
+        const record=e=>pages.push([r.page,e.detail.reason]);
+        r.addEventListener('relocate',record);
+        link.focus({preventScroll:true});
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        await new Promise(resolve=>setTimeout(resolve,80));
+        const afterFocus=r.page, focusCfi=v.lastLocation?.cfi, focusPages=pages.slice();
+        await reader('turn',true);
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        r.removeEventListener('relocate',record);
+        const places=msgs.filter(m=>m.type==='place'), saved=places.filter(m=>m.value.save);
+        return {base,cfi,afterFocus,focusCfi,focusPages,page:r.page,label:places.at(-1)?.value.page,
+            saves:saved.length,turns:msgs.filter(m=>m.type==='turned'&&m.value.changed).length,
+            saved:saved.at(-1)?.value,live:v.lastLocation?.cfi};
+    }""")
+    assert separated['base']==target_page and separated['afterFocus']==target_page, separated
+    assert separated['cfi']==target_cfi==separated['focusCfi'], separated
+    assert all(row[0]==target_page for row in separated['focusPages']), separated
+    assert separated['page']==target_page+1 and separated['label']==f"{target_page+1} / {target_total}", separated
+    assert separated['saves']==separated['turns']==1, separated
+    assert separated['saved']['cfi']==separated['live'], separated
+    print('reopen %s: frame-separated footnote focus kept page/CFI; next key -> %d / %d; saves=1' %
+          (target_label,target_page+1,target_total))
+
+    # Once a committed turn has retired the startup opening, an incidental
+    # footnote focus must still stay on that committed column for the next key.
+    start(page,config=config,location=location)
+    command(page,'turn',True)
+    page.wait_for_timeout(180)
+    committed=status()
+    assert committed['page']==target_page+1 and committed['saves']==committed['turns']==1, committed
+    after_recovery=page.evaluate("""async () => {
+        const v=document.querySelector('foliate-view'), r=v.renderer;
+        const doc=r.getContents()[0].doc, link=doc.querySelector('a[href]');
+        const base=r.page, cfi=v.lastLocation?.cfi, pages=[];
+        const record=e=>pages.push([r.page,e.detail.reason]);
+        r.addEventListener('relocate',record);
+        const count=()=>({saves:msgs.filter(m=>m.type==='place'&&m.value.save).length,
+            turns:msgs.filter(m=>m.type==='turned'&&m.value.changed).length});
+        const before=count();
+        link.focus({preventScroll:true});
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        await new Promise(resolve=>setTimeout(resolve,80));
+        const afterFocus=r.page, focusCfi=v.lastLocation?.cfi, focusPages=pages.slice(), focusCount=count();
+        await reader('turn',true);
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        r.removeEventListener('relocate',record);
+        const places=msgs.filter(m=>m.type==='place'), saved=places.filter(m=>m.value.save);
+        return {base,cfi,before,afterFocus,focusCfi,focusPages,focusCount,page:r.page,
+            label:places.at(-1)?.value.page,saves:saved.length,
+            turns:msgs.filter(m=>m.type==='turned'&&m.value.changed).length,
+            saved:saved.at(-1)?.value,live:v.lastLocation?.cfi};
+    }""")
+    assert after_recovery['base']==target_page+1, after_recovery
+    assert after_recovery['afterFocus']==target_page+1, after_recovery
+    assert after_recovery['cfi']==after_recovery['focusCfi'], after_recovery
+    assert all(row[0]==target_page+1 for row in after_recovery['focusPages']), after_recovery
+    assert after_recovery['focusCount']==after_recovery['before']=={'saves':1,'turns':1}, after_recovery
+    assert after_recovery['page']==target_page+2, after_recovery
+    assert after_recovery['label']==f"{target_page+2} / {target_total}", after_recovery
+    assert after_recovery['saves']==2 and after_recovery['turns']==2, after_recovery
+    assert after_recovery['saved']['cfi']==after_recovery['live'], after_recovery
+    print('post-turn static focus stayed on %s; next key -> %s; saves=2 turns=2' %
+          (f"{target_page+1} / {target_total}",f"{target_page+2} / {target_total}"))
+
+    # The first key can arrive before the bars-hidden startup reflow finishes;
+    # it must wait once from the restored page and not turn from the short page.
+    page.set_viewport_size(dict(width=360,height=490))
+    start(page,config=config,location=location)
+    page.set_viewport_size(dict(width=360,height=578))
+    overlap=page.evaluate("""async () => {
+        window.dispatchEvent(new Event('resize'));
+        const v=document.querySelector('foliate-view'), r=v.renderer;
+        const before={page:r.page};
+        await reader('turn',true);
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        const places=msgs.filter(m=>m.type==='place'), saved=places.filter(m=>m.value.save);
+        return {before,page:r.page,label:places.at(-1)?.value.page,saves:saved.length,
+            turns:msgs.filter(m=>m.type==='turned'&&m.value.changed).length,
+            saved:saved.at(-1)?.value,live:v.lastLocation?.cfi};
+    }""")
+    assert overlap['before']['page']==target_page, overlap
+    assert overlap['page']==target_page+1 and overlap['label']==f"{target_page+1} / {target_total}", overlap
+    assert overlap['saves']==overlap['turns']==1, overlap
+    assert overlap['saved']['cfi']==overlap['live'] and overlap['saved']['page']==overlap['label'], overlap
+    print('bars-hidden reflow + overlapping single key: %d -> %d; saves=1 turns=1' %
+          (target_page,target_page+1))
+
+
+
 if __name__=='__main__':
     with sync_playwright() as pw:
         browser=pw.chromium.launch(channel=os.environ.get("QUILLLEAF_BROWSER_CHANNEL", "chrome"),headless=True,args=["--disable-background-networking"])
@@ -618,6 +795,7 @@ if __name__=='__main__':
             run(page)
             eink_checks(page)
             anchor_checks(page)
+            startup_checks(page)
         assert external_network==[], external_network
         print('external network requests: 0; blocked attempts:', len(external_attempts))
         browser.close()
