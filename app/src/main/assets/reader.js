@@ -370,12 +370,14 @@ view.addEventListener('relocate', ({ detail: d }) => {
 })
 window.addEventListener("error", e => console.error(e.message, e.error?.stack))
 const afterLayout = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-async function start({ config, location, bookmarks, session }) {
+async function start({ config, location, bookmarks, session, measure }) {
     prefs = config
     annotations.init(session,bookmarks)
     const blob = await (await fetch('/book.epub')).blob()
+    if (measure) send('measure', 1)
     await view.open(new File([blob], 'book.epub', { type: 'application/epub+zip' }))
 
+    if (measure) send('measure', 2)
     send('toc', toc(view.book.toc))
     buildChapters()
     paint()
@@ -388,7 +390,9 @@ async function start({ config, location, bookmarks, session }) {
         if (location.percentage > 0) await view.goToFraction(Math.min(.999999, location.percentage / 100))
         else await view.init({ showTextStart: false })
     }
+    if (measure) send('measure', 3)
     await waitDocumentFonts()
+    if (measure) send('measure', 4)
     await afterLayout()
     if (!view.isFixedLayout) {
         // A ResizeObserver may fire during boot, before normal resize handling

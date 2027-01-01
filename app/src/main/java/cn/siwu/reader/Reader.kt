@@ -153,7 +153,11 @@ fun engine(
     file: File,
     receive: (String, JSONObject) -> Unit,
     persistPlace: ((JSONObject) -> Boolean)? = null,
-): WebView = ReadingWebView(ctx).apply {
+): WebView = ctx.let {
+    startupMark("construct")
+    ReadingWebView(it)
+}.apply {
+    startupMark("created")
     layoutParams = android.view.ViewGroup.LayoutParams(-1, -1)
     settings.javaScriptEnabled = true
     settings.allowFileAccess = false
@@ -185,6 +189,7 @@ fun engine(
                 // A book cannot request arbitrary APK assets through the font endpoint.
                 val bundled = ReaderFace.forAsset(path)
                 if (bundled != null && url.encodedPath == "/$path" && url.query == null) {
+                    startupMark("fontRequest")
                     return WebResourceResponse("font/otf", null, ctx.assets.open(requireNotNull(bundled.asset)))
                 }
                 val fontPath = Regex("^fonts/([a-f0-9]{16})\\.(ttf|otf)$").matchEntire(path)
@@ -205,6 +210,7 @@ fun engine(
     val bridge = Messenger(receive, persistPlace)
     messenger = bridge
     addJavascriptInterface(bridge, "Siwu")
+    startupMark("load")
     loadUrl("https://reader.invalid/index.html")
 }
 
@@ -361,16 +367,29 @@ fun Reader(
 
     fun handle(type: String, msg: JSONObject) {
         when (type) {
-            "boot" -> command(
+            "boot" -> {
+                startupMark("boot")
+                command(
                 "start",
-                JSONObject().put("session",interaction.session).put("config", engineConfig).put(
+                JSONObject().put("measure",BuildConfig.DEBUG).put("session",interaction.session).put("config", engineConfig).put(
                     "location", initial.json().apply {
                         val anchor = db.obj("anchor:" + b.key)
                         if (initial.cfi == anchor.str("cfi")) put("signature", anchor.str("signature")).put("page", anchor.str("page"))
                     }
                 ).put("bookmarks", drawingData(marks))
-            )
+                )
+            }
+            "measure" -> if (BuildConfig.DEBUG) {
+                when (msg.optInt("value")) {
+                    1 -> startupMark("epub")
+                    2 -> startupMark("unpacked")
+                    3 -> startupMark("chapter")
+                    4 -> startupMark("fonts")
+                }
+            }
             "ready" -> {
+                startupMark("ready")
+                view?.markReadableFrame()
                 loading = false
                 db.put("opened", b.key)
             }

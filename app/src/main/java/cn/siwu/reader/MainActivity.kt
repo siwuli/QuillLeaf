@@ -114,6 +114,7 @@ class MainActivity:ComponentActivity() {
         return true
     }
     override fun onCreate(savedInstanceState:Bundle?) {
+        startupMark("create")
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         keySettings=KeySettings(applicationContext)
@@ -124,6 +125,7 @@ class MainActivity:ComponentActivity() {
         }
         window.callback=callback
         val prefs=getSharedPreferences("session",MODE_PRIVATE)
+        startupMark("content")
         setContent {
             var id by remember { mutableStateOf(prefs.getString("active",null)) }
             var reading by rememberSaveable { mutableStateOf<String?>(null) }
@@ -182,7 +184,7 @@ class MainActivity:ComponentActivity() {
                         if(db==null) Login(::session)
                         else if(reading!=null) {
                             val book=remember(reading){Book(JSONObject(reading!!))}
-                            val initial=remember(book){db.position(book)}
+                            val initial=remember(book){startupMark("opening"); db.position(book)}
                             Reader(db,book,initial,config,::update){reading=null}
                         } else libraryStates.SaveableStateProvider("library:${db.id}") {
                             Library(db,config,::update,{reading=it.raw.toString()},uiSize,::updateUiSize) {
@@ -283,7 +285,10 @@ fun Exception.explain()=when(this) {
     val scope=rememberCoroutineScope()
     val activity=LocalActivity.current as? MainActivity
     val tick by db.changes.collectAsState()
-    var books by remember { mutableStateOf(db.catalog()) }
+    var books by remember {
+        startupMark("catalog")
+        mutableStateOf(db.catalog()).also { startupMark("loaded") }
+    }
     var section by rememberSaveable {mutableStateOf(0)}
     var tab by rememberSaveable {mutableStateOf(if(db.standalone) 1 else 0)}
     var group by rememberSaveable {mutableStateOf("")}
@@ -363,8 +368,10 @@ fun Exception.explain()=when(this) {
     LaunchedEffect(Unit) {
         withFrameNanos { }
         activity?.reportFullyDrawn()
+        if(books.isNotEmpty()) startupMark("shelf")
     }
     fun read(b:Book) {
+        startupMark("click")
         if(!b.epub)return
         val state=db.status(b)
         if(offline && state!="已下载") {msg="离线，该书尚未缓存";return}
