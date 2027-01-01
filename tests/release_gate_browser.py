@@ -19,8 +19,11 @@ def state(page):
         """() => {
           const v = document.querySelector('foliate-view'), r = v.renderer;
           const doc = r.getContents()[0]?.doc, frame = doc?.defaultView?.frameElement?.getBoundingClientRect();
-          const topEl = doc && frame ? doc.elementFromPoint(
-            innerWidth / 2 - frame.left, 80 - frame.top)?.closest?.('p,h1,h2,h3') : null;
+          let topEl = null;
+          if (doc && frame) for (const y of [80, 120, 160, 220, 300]) {
+            topEl = doc.elementFromPoint(innerWidth / 2 - frame.left, y - frame.top)?.closest?.('p,h1,h2,h3');
+            if (topEl?.textContent?.trim()) break;
+          }
           const saves = msgs.filter(m => m.type === 'place' && m.value.save);
           return {
             live: v.lastLocation?.cfi, section: r.getContents()[0]?.index, page: r.page,
@@ -102,11 +105,12 @@ def scroll_checks(touch_page, context):
     reopened.wait_for_timeout(900)
     restored = state(reopened)
     assert restored["section"] == saved_section, (saved, restored)
-    assert restored["top_text"] and restored["top_text"] == saved_top, (saved_top, restored["top_text"])
+    assert saved_top and restored["top_text"] == saved_top, (saved_top, restored["top_text"])
     assert abs((restored["fraction"] or 0) - (saved_fraction or 0)) < 0.002, (saved, restored)
     assert len(restored["saves"]) == 0 and restored["turns"] == 0, restored
     print("close/reopen restored the same visible scroll text without a passive save", flush=True)
     report["touch_resume"] = {"cfi": saved["cfi"], "section": restored["section"],
+                              "cfi_reopened": restored["live"],
                               "top_text_same": restored["top_text"] == saved_top,
                               "saves_after_restore": len(restored["saves"])}
 
@@ -459,6 +463,106 @@ def nav_checks(page):
     return report
 
 
+def animation_and_static_turn_checks(page):
+    """No secondary renderer for static/none; Cover reuses one bounded ghost."""
+    report = {}
+    no_ghost = {}
+    for label, config, turns in (
+        ("static_requested_cover", dict(rp.CFG, fastPages=True, turnAnim=1), 6),
+        ("none", dict(rp.CFG, turnAnim=0), 8),
+    ):
+        rp.open_page(page, config)
+        for _ in range(turns):
+            page.evaluate("async () => { await reader('turn', true); await reader('turn', false); }")
+        now = page.evaluate(
+            """() => {
+              const v = document.querySelector('foliate-view');
+              return {transition: v.renderer.transitionState(), turns: msgs.filter(
+                m => m.type === 'turned' && m.value.changed).length};
+            }"""
+        )
+        assert now["transition"]["ghost"] is False and now["transition"]["ghostDisplay"] == "none", (label, now)
+        assert now["transition"]["animated"] is False, (label, now)
+        no_ghost[label] = {"ghost": now["transition"]["ghost"], "ghostDisplay": now["transition"]["ghostDisplay"]}
+    report["no_ghost"] = no_ghost
+    print("static fast-pages and no-animation modes never allocate the secondary renderer", flush=True)
+
+    rp.open_page(page, dict(rp.CFG, turnAnim=1))
+    rp.jump(page, "c2.xhtml")
+    page.evaluate("async () => { await reader('turn', true); await reader('turn', false); }")
+    start_mem = page.evaluate("() => performance.memory?.usedJSHeapSize ?? null")
+    for _ in range(20):
+        page.evaluate("async () => { await reader('turn', true); await reader('turn', false); }")
+    page.wait_for_timeout(120)
+    cover = page.evaluate(
+        """() => {
+          const v = document.querySelector('foliate-view');
+          return {transition: v.renderer.transitionState(),
+            mem: performance.memory?.usedJSHeapSize ?? null,
+            live: v.lastLocation?.cfi, nav: readerNavState()};
+        }"""
+    )
+    assert cover["transition"]["ghost"] is True and cover["transition"]["ghostDisplay"] == "none", cover
+    assert cover["transition"]["animation"] is False and cover["transition"]["locked"] is False, cover
+    assert cover["nav"]["active"] is None and not cover["nav"]["fatal"], cover
+    if start_mem and cover["mem"]:
+        assert cover["mem"] < start_mem + 48 * 1024 * 1024, (start_mem, cover["mem"])
+    # Leaving Cover/static mode destroys the cached secondary renderer.
+    page.evaluate("arg => reader('config', arg)", dict(rp.CFG, fastPages=True, turnAnim=1))
+    page.wait_for_timeout(450)
+    destroyed = page.evaluate("() => document.querySelector('foliate-view').renderer.transitionState()")
+    assert destroyed["ghost"] is False and destroyed["ghostDisplay"] == "none", destroyed
+    report["cover_reuse"] = {
+        "heap_before": start_mem, "heap_after": cover["mem"],
+        "ghost_after_40_turns": True, "ghost_destroyed_on_static": True,
+    }
+    print("Cover reused one secondary renderer over 40 turns; static switch destroyed it", flush=True)
+
+    # A static turn is saved before the next task after its visible frame; a
+    # close/reopen at that moment lands on the exact new CFI, not the old one.
+    static_cfg = dict(rp.CFG, fastPages=True, turnAnim=0)
+    rp.open_page(page, static_cfg)
+    rp.jump(page, "c2.xhtml")
+    immediate = page.evaluate(
+        """() => new Promise(resolve => {
+          const v = document.querySelector('foliate-view');
+          msgs.length = 0; __posted.length = 0;
+          const before = {cfi: v.lastLocation?.cfi, page: v.renderer.page};
+          reader('turn', true);
+          const finish = () => requestAnimationFrame(() => setTimeout(() => {
+            const saves = msgs.filter(m => m.type === 'place' && m.value.save);
+            resolve({before, save: saves.at(-1)?.value, saves: saves.length,
+              live: v.lastLocation?.cfi, page: v.renderer.page,
+              turns: msgs.filter(m => m.type === 'turned' && m.value.changed).length});
+          }, 0));
+          const begin = performance.now();
+          const waitPage = () => {
+            if (v.renderer.page !== before.page) return finish();
+            if (performance.now() - begin < 2500) requestAnimationFrame(waitPage);
+            else resolve({before, save: null, saves: 0, live: v.lastLocation?.cfi,
+              page: v.renderer.page, turns: 0, timeout: true});
+          };
+          requestAnimationFrame(waitPage);
+        })"""
+    )
+    assert immediate["saves"] == immediate["turns"] == 1, immediate
+    assert immediate["save"]["cfi"] == immediate["live"], immediate
+    assert immediate["page"] == immediate["before"]["page"] + 1, immediate
+    saved = immediate["save"]
+    browser = page.context.browser
+    page.close()
+    reopened = rp.setup_page(browser)
+    open_with_location(reopened, static_cfg, saved["cfi"], saved.get("percentage", 0))
+    clear(reopened)
+    reopened.wait_for_timeout(500)
+    restored = state(reopened)
+    assert restored["live"] == saved["cfi"] and restored["turns"] == 0, (saved, restored)
+    report["static_immediate"] = {"saved_cfi": saved["cfi"], "reopened_exact": restored["live"] == saved["cfi"]}
+    reopened.context.close()
+    print("static new page persisted before close after its visible frame; reopen exact", flush=True)
+    return report
+
+
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     report = {}
@@ -473,6 +577,9 @@ if __name__ == "__main__":
         nav_page.on("pageerror", lambda e: errors.append(str(e)))
         report["nav"] = nav_checks(nav_page)
         nav_page.context.close()
+        anim_page = rp.setup_page(browser)
+        anim_page.on("pageerror", lambda e: errors.append(str(e)))
+        report["animation_memory"] = animation_and_static_turn_checks(anim_page)
         browser.close()
     report["page_errors"] = errors
     (OUT / "browser.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
