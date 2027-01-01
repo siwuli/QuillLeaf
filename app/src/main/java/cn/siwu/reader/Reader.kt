@@ -40,6 +40,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -820,7 +822,7 @@ fun Reader(
                             chapterPreview(chapterStarts, shownPercent, place.str("name"))
                         else place.str("page").ifBlank { "全书进度" }
                         Text(
-                            locationLabel, Modifier.widthIn(min = 64.dp, max = 124.dp),
+                            locationLabel, Modifier.width(92.dp),
                             fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                         )
                         Slider(
@@ -831,7 +833,9 @@ fun Reader(
                                 pendingSeek = null
                                 drag = it.coerceIn(0f, 100f)
                             },
-                            Modifier.weight(1f).heightIn(min = touch).padding(horizontal = 8.dp), valueRange = 0f..100f,
+                            Modifier.weight(1f).heightIn(min = touch).padding(horizontal = 8.dp)
+                                .semantics { contentDescription = "阅读进度" },
+                            valueRange = 0f..100f,
                             enabled = !recovering,
                             onValueChangeFinished = {
                                 drag?.let { target ->
@@ -847,7 +851,7 @@ fun Reader(
                         )
                         Text(
                             "%.1f%%".format(shownPercent),
-                            Modifier.widthIn(min = 48.dp), fontSize = 12.sp,
+                            Modifier.width(48.dp), fontSize = 12.sp,
                             textAlign = androidx.compose.ui.text.style.TextAlign.End
                         )
                     }
@@ -881,19 +885,19 @@ fun Reader(
                         Modifier.padding(vertical = 2.dp),
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f)
                     )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        MainMenuEntry("目录", Icons.AutoMirrored.Outlined.MenuBook) { open("toc") }
-                        MainMenuEntry(if (darkTone) "日间" else "夜间", if (darkTone) Icons.Outlined.LightMode else Icons.Outlined.DarkMode) { toggleNight() }
-                        MainMenuEntry("搜索", Icons.Outlined.Search) { open("search") }
-                    }
                 }
                 HorizontalDivider(
                     Modifier.padding(top = 4.dp),
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f)
                 )
-                ReadingSettingsEntry(live) {
-                    advancedStart = "root"
-                    open("advanced")
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    MainMenuEntry("目录", Icons.AutoMirrored.Outlined.MenuBook) { open("toc") }
+                    MainMenuEntry("搜索", Icons.Outlined.Search) { open("search") }
+                    MainMenuEntry(if (darkTone) "日间" else "夜间", if (darkTone) Icons.Outlined.LightMode else Icons.Outlined.DarkMode) { toggleNight() }
+                    MainMenuEntry("阅读设置", Icons.Outlined.Tune) {
+                        advancedStart = "root"
+                        open("advanced")
+                    }
                 }
             }
         }

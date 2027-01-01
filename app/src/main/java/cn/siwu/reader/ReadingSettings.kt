@@ -259,6 +259,13 @@ fun ReadingSettingsFlow(
                 ) { if (it == 1) change("scroll", true) else change("scroll", false) }
                 if (!scroll) {
                     SettingDivider()
+                    if (!eink) {
+                        ChoiceSettingRow(
+                            "分页渲染", listOf("静态", "标准"),
+                            if (screen.fastPages) 0 else 1
+                        ) { screen.choosePages(if (it == 0) PageMode.STATIC else PageMode.NORMAL) }
+                        SettingDivider()
+                    }
                     val forced = if (eink) "（水墨屏即时）" else if (screen.fastPages) "（静态即时）" else ""
                     ChoiceSettingRow(
                         "翻页动画$forced", TURN_ANIMATION_NAMES, turnAnim
