@@ -390,8 +390,7 @@ async function pumpNav() {
             }
             let result = false, failure = null, timedOut = false
             const timeout = op.kind === 'turn' ? NAV_TURN_TIMEOUT : NAV_SEEK_TIMEOUT
-            const work = Promise.resolve().then(() =>
-                op.kind === 'turn' ? runTurn(op) : op.kind === 'scroll' ? runScroll(op) : runSeek(op))
+            const work = op.kind === 'turn' ? runTurn(op) : op.kind === 'scroll' ? runScroll(op) : runSeek(op)
             try {
                 result = !!(await withTimeout(work, timeout, 'navigation'))
             } catch (error) {
@@ -531,8 +530,10 @@ async function runTurn(op) {
         if (!opLive(op) || !ready || annotations.locked()) return false
         // Resize/config relayout is part of the serialized pipeline. A turn
         // never races a pending reflow, and a user seek cancels it explicitly.
-        await waitUntil(() => !reflow, op, NAV_TURN_TIMEOUT)
-        if (!opLive(op) || !ready || annotations.locked()) return false
+        if (reflow) {
+            await waitUntil(() => !reflow, op, NAV_TURN_TIMEOUT)
+            if (!opLive(op) || !ready || annotations.locked()) return false
+        }
         const target = startupTarget
         if (target?.recovery && startupTargetValid(target)) {
             await Promise.race([target.recovery, sleep(NAV_TURN_TIMEOUT)])
