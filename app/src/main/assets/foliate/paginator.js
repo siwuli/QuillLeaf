@@ -1002,8 +1002,7 @@ export class Paginator extends HTMLElement {
         if (this.#columnOffset !== null) {
             this.#columnOffset = null
             if (this.#view) {
-                this.#view.element.style.left = ''
-                this.#view.element.style.top = ''
+                this.#view.element.style.transform = ''
             }
         }
         if (element[scrollProp] === offset) {
@@ -1327,11 +1326,11 @@ export class Paginator extends HTMLElement {
         const { entry, range, cfiMs } = this.#staticRange(snapshot, current)
         const commitBegin = performance.now()
         if (this.#columnOffset !== actual) {
-            const style = this.#view.element.style
-            const edge = this.#vertical ? 'top' : 'left'
-            const other = edge === 'left' ? 'top' : 'left'
-            if (style[other]) style[other] = ''
-            style[edge] = (-actual) + 'px'
+            // The column and annotation plane share one clipped wrapper. A 2D
+            // translation changes its paint position without changing layout.
+            // No will-change, 3D promotion or extra surface for a whole chapter.
+            this.#view.element.style.transform = this.#vertical
+                ? `translateY(${-actual}px)` : `translateX(${-actual}px)`
         }
         this.lastCommitMs = performance.now() - commitBegin
         this.#columnOffset = actual

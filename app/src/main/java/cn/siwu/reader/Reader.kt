@@ -428,17 +428,21 @@ fun Reader(
                 val value = msg.getJSONObject("value")
                 place = value
                 val web = view as? ReadingWebView
-                // The bridge has already submitted this save to ProgressQueue
-                // before the main thread sees it. Draw now; completedTurn still
-                // waits for the real turned message and its E Ink policy.
-                if (web != null && value.optBoolean("save") && msg.optBoolean("staticPage") && screen.fastPages) {
-                    val sample = if (screen.traceEnabled) screen.timings.find(msg.optInt("traceId")) else null
-                    web.requestEarlyDraw(value.str("cfi"), sample)
+                // The new CFI is queued and the DOM position committed. Start one
+                // traversal now. Chromium's own damage supplies any newer frame.
+                if (web != null && screen.fastPages && value.optBoolean("save") && msg.optBoolean("staticPage")) {
+                    if (screen.traceEnabled) {
+                        val sample = screen.timings.find(msg.optInt("traceId"))
+                        if (sample != null && web.drawSamples.size < 12) web.drawSamples.add(sample)
+                    }
+                    web.invalidate()
                 }
             }
             "turnBegin" -> if (screen.traceEnabled) {
                 val v = view as? ReadingWebView ?: return
                 val payload = msg.optJSONObject("value") ?: return
+                v.drawSamples.clear()
+                v.callbackDrawSamples.clear()
                 val id = payload.optInt("id")
                 val row = if (id < 0) screen.timings.touch(id, v.lastUp, v.lastDispatch)
                     else screen.timings.find(id) ?: return
@@ -453,7 +457,7 @@ fun Reader(
                     val chapter = it.optBoolean("chapterChanged")
                     val picture = it.optBoolean("picture")
                     val direct = it.optBoolean("staticPage") && screen.fastPages
-                    web.presentPage(direct, it.str("cfi"), sample) {
+                    web.presentPage(direct && screen.supported && screen.intervalEffective != 0, sample) {
                         screen.completedTurn(web, chapter, picture, sample)
                     }
                 }
@@ -507,7 +511,6 @@ fun Reader(
                 messenger = null
                 drawSamples.clear()
                 callbackDrawSamples.clear()
-                presentationRequests.clear()
             }
             if (!progress.closeAndFlush(2000L)) {
                 Log.w("QuillLeaf", "Reading progress flush failed while closing")

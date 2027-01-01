@@ -92,8 +92,16 @@ const WEIGHTS = [400, 500, 600, 700]
 const performTurn = async (forward, trace) => {
     view.renderer.cancelPrepare?.()
     if (annotations.locked()) return false
-    const version = navVersion
     const barrier = barrierVersion
+    // Only a startup resize is allowed to delay a turn. A replacement resize
+    // inherits the same opening. Actual navigation and selection cancel it.
+    if (reflow?.opening) {
+        const opening = reflow.opening
+        while (reflow?.opening === opening) await reflow.finished
+        if (barrier !== barrierVersion || annotations.locked() || reflow || navigationBusy ||
+            startupTarget?.location !== opening || !startupTargetValid(startupTarget)) return false
+    }
+    const version = navVersion
     // A late layout already displaced the restored page. Keep this turn in the
     // normal FIFO until that specific recovery finishes. Never replay a turn.
     const target = startupTarget
@@ -330,6 +338,15 @@ function tap(x, y) {
 // Cancel only incidental link focus during a native page-key command. Keep
 // normal Tab traversal, link activation and selection available otherwise.
 let pageKeys = 0
+// A real Tab/pointer focus may reveal its link. Leaving Android touch mode for
+// a page key can focus the first footnote before that key reaches JS; in
+// static columns that incidental focus must not move the committed page.
+let focusReveal = false
+function allowFocusReveal() {
+    focusReveal = true
+    setTimeout(() => { focusReveal = false }, 0)
+}
+document.addEventListener('keydown', e => { if (e.key === 'Tab') allowFocusReveal() }, true)
 function releaseLink(element) {
     if (!element?.matches?.('a[href]')) return
     element.blur()
@@ -348,8 +365,16 @@ function keyFocus(doc) {
 }
 function gestures(doc, index) {
     keyFocus(doc)
+    doc.addEventListener('keydown', e => { if (e.key === 'Tab') allowFocusReveal() }, true)
+    doc.addEventListener('pointerdown', e => {
+        if (e.target.closest?.('a[href]')) allowFocusReveal()
+    }, true)
     doc.addEventListener('focusin', e => {
-        if (pageKeys) releaseLink(e.target)
+        if (pageKeys) { releaseLink(e.target); return }
+        if (staticMode() && e.target.matches?.('a[href]')) {
+            if (!focusReveal) { e.stopImmediatePropagation(); return }
+            focusReveal = false
+        }
     }, true)
     let start, swiped = false
 
@@ -481,39 +506,56 @@ async function start({ config, location, bookmarks, session, measure }) {
         view.renderer.render()
         if (logical) await view.goTo(logical)
     }
-    const signature = layoutSignature()
-    // Same device only. Some vertical image ranges begin on the previous page.
-    if (!scrolling() && !view.isFixedLayout && location.signature === signature && location.page) {
-        const [target, count] = location.page.split(' / ').map(Number)
-        const r = view.renderer
-        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-        if (count === r.pages - 2 && target > 0 && target <= count && Math.abs(target - r.page) <= 2 && target !== r.page)
-            await r.scrollToAnchor((target - 1) / Math.max(1, count - 1))
-    }
+    await restoreLocalPage(location)
     stableCfi = lastSave = lastCfi
     ready = true
+    retainOpening(location)
+    send('ready', true)
+}
+// Android may expose a shorter viewport before the system bars retract.
+// Preserve the persisted CFI, not the first character of that transient page.
+function retainOpening(location) {
     startupToken++
     startupTarget = {
-        generation, navVersion, epoch: layoutEpoch,
-        cfi: lastCfi || (location.cfi?.startsWith('epubcfi(') ? location.cfi : ''),
-        page: view.renderer?.page ?? 0, attempts: 0, recovery: null,
+        generation, navVersion, epoch: layoutEpoch, location,
+        cfi: lastCfi || location.cfi || '', page: view.renderer?.page ?? 0,
+        attempts: 0, recovery: null,
     }
-    send('ready', true)
+}
+async function restoreLocalPage(location, current = generation) {
+    if (scrolling() || view.isFixedLayout || !location.page ||
+        location.signature !== layoutSignature()) return
+    const [target, count] = location.page.split(' / ').map(Number)
+    const r = view.renderer
+    const version = navVersion
+    await afterLayout()
+    if (current !== generation || version !== navVersion ||
+        location.signature !== layoutSignature() || annotations.locked()) return
+    if (count === r.pages - 2 && target > 0 && target <= count &&
+        Math.abs(target - r.page) <= 2 && target !== r.page)
+        await r.scrollToAnchor((target - 1) / Math.max(1, count - 1))
 }
 function cancelReflow() {
     if (!reflow) return
     clearTimeout(reflow.timer)
+    reflow.resolve?.()
     generation++
     reflow = null
 }
-function scheduleReflow(anchor) {
+function scheduleReflow(anchor, resize = false) {
+    const opening = resize && !annotations.locked()
+        ? reflow?.opening ?? (startupTarget && startupTargetValid(startupTarget)
+            ? startupTarget.location : null) : null
+    if (opening?.cfi?.startsWith('epubcfi(')) anchor = opening.cfi
     annotations.clear()
     moved = false
     const current = ++generation
     navVersion++
     clearTimeout(reflow?.timer)
-    reflow = { anchor }
-    reflow.timer = setTimeout(async () => {
+    reflow?.resolve?.()
+    const pending = reflow = { anchor, opening }
+    if (opening) pending.finished = new Promise(resolve => { pending.resolve = resolve })
+    pending.timer = setTimeout(async () => {
         if (current !== generation) return
         try {
             await waitDocumentFonts()
@@ -523,10 +565,17 @@ function scheduleReflow(anchor) {
             if (!view.isFixedLayout) view.renderer.render()
             if (anchor) await view.goTo(anchor)
             if (current !== generation) return
+            if (opening) {
+                await restoreLocalPage(opening, current)
+                if (current !== generation || annotations.locked()) return
+                stableCfi = lastSave = lastCfi
+                retainOpening(opening)
+            }
         } finally {
             if (current === generation) { reflow = null; moved = false }
+            pending.resolve?.()
         }
-    }, 85)
+    }, opening && opening.signature === layoutSignature() ? 0 : 85)
 }
 async function command(type, arg) {
     if (type === 'start') return start(arg)
@@ -596,7 +645,7 @@ async function command(type, arg) {
 window.addEventListener('resize', () => {
     if (!ready) return
     const anchor = stableCfi || lastCfi
-    scheduleReflow(anchor)
+    scheduleReflow(anchor, true)
     paint()
 })
 window.reader = (type, arg) => command(type, arg).catch(error => { console.error(String(error), error.stack); send('error', type) })

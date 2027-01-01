@@ -27,7 +27,7 @@ internal class TurnTimings {
     }
     fun find(id: Int) = rows.lastOrNull { it.id == id }
     fun report() = buildString {
-        appendLine("QL rc5 ms · K按键 T触摸 S静态 N标准")
+        appendLine("QL rc6 ms · K按键 T触摸 S静态 N标准")
         appendLine("相对输入 D分发 R请求 J脚本回执 E结束 V可绘制 P首次绘制 X回执后绘制")
         appendLine("分段 Q排队 A定位 N导航 G取范围 W等帧 F全刷调用")
         appendLine("缓存 C1命中 C0未命中 B预备 I编码 M提交 Y代 X回执后绘制")
@@ -94,46 +94,23 @@ internal class TurnSample(val id: Int, val input: Long, val dispatch: Long, val 
 }
 
 /**
- * A static page is drawn as soon as the turn commits its committed CFI. The visual
- * callback confirms content readiness and may only request a correcting draw when
- * a software draw happened before that confirmation. Diagnose those separately.
- * Neither callback nor onDraw proves that an e-ink panel has finished updating.
+ * The place handler already requested a draw. A visual-state callback alone
+ * must not invalidate a second time. Keep the
+ * barrier for actual hardware refresh policy and optional diagnostics only.
  */
-internal fun ReadingWebView.presentPage(
-    staticPage: Boolean,
-    cfi: String,
-    sample: TurnSample?,
-    ready: () -> Unit,
-) {
+internal fun ReadingWebView.presentPage(needsBarrier: Boolean, sample: TurnSample?, ready: () -> Unit) {
     if (!isAttachedToWindow || messenger == null) return
-    val traced = sample != null && tracing
-    if (staticPage) {
-        if (!presentationRequests.containsKey(cfi)) requestEarlyDraw(cfi, sample)
-        if (traced && sample.draw == 0L && drawSamples.size < 12 && sample !in drawSamples)
-            drawSamples.add(sample)
-    }
-    if (!staticPage && sample == null) {
+    if (!needsBarrier && sample == null) {
         ready()
         return
     }
-    val requestSerial = presentationRequests[cfi]
     postVisualStateCallback(sample?.id?.toLong() ?: 0L, object : WebView.VisualStateCallback() {
         override fun onComplete(requestId: Long) {
             if (!isAttachedToWindow || messenger == null) return
-            val now = SystemClock.uptimeMillis()
-            if (traced) sample.visual = now
-            if (staticPage) {
-                // A draw before the callback may predate ready content. Confirm one
-                // post-callback software draw, and expose that separately as X.
-                if (requestSerial != null && drawSerial != requestSerial) {
-                    if (traced && callbackDrawSamples.size < 12 && sample !in callbackDrawSamples)
-                        callbackDrawSamples.add(sample)
-                    invalidate()
-                }
-                if (requestSerial != null) presentationRequests.remove(cfi, requestSerial)
-            } else if (traced && drawSamples.size < 12 && sample !in drawSamples) {
-                // Keep the standard scroll path's natural after-callback draw timing.
-                drawSamples.add(sample)
+            if (sample != null && tracing) {
+                sample.visual = SystemClock.uptimeMillis()
+                if (callbackDrawSamples.size < 12) callbackDrawSamples.add(sample)
+                if (!sample.static && drawSamples.size < 12) drawSamples.add(sample)
             }
             ready()
         }
