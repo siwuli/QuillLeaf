@@ -57,6 +57,8 @@ class MainActivity:ComponentActivity() {
     lateinit var keySettings:KeySettings
     var readerKeySession:ReaderKeySession?=null
     private val pressedKeys=KeyPressTracker()
+    internal var inputTrace:((KeyTrace)->Unit)?=null
+    private var lastKeyHandleAt=0L
 
     private fun clearKeyState() {
         pressedKeys.clear()
@@ -80,6 +82,7 @@ class MainActivity:ComponentActivity() {
 
     private fun handleHardwareKey(event:KeyEvent):Boolean {
         val dispatched = android.os.SystemClock.uptimeMillis()
+        lastKeyHandleAt = dispatched
         val keys=keySettings
         val code=event.keyCode
         val press=PhysicalPress(event.deviceId,code,event.scanCode)
@@ -152,8 +155,26 @@ class MainActivity:ComponentActivity() {
         keySettings=KeySettings(applicationContext)
         val original=window.callback
         val callback=object:Window.Callback by original {
-            override fun dispatchKeyEvent(event:KeyEvent):Boolean =
-                handleHardwareKey(event) || original.dispatchKeyEvent(event)
+            override fun dispatchKeyEvent(event:KeyEvent):Boolean {
+                val callbackAt=android.os.SystemClock.uptimeMillis()
+                val handled=handleHardwareKey(event)
+                val accepted=handled || original.dispatchKeyEvent(event)
+                val trace=inputTrace
+                if(trace!=null && (event.action==KeyEvent.ACTION_DOWN || event.action==KeyEvent.ACTION_UP)) {
+                    trace(KeyTrace(
+                        down=event.action==KeyEvent.ACTION_DOWN,
+                        repeat=event.repeatCount.coerceIn(0,9),
+                        input=event.eventTime,
+                        callback=callbackAt,
+                        handle=lastKeyHandleAt,
+                        finished=android.os.SystemClock.uptimeMillis(),
+                        handled=handled,
+                        accepted=accepted,
+                        original=!handled,
+                    ))
+                }
+                return accepted
+            }
         }
         window.callback=callback
         startupMark("content")

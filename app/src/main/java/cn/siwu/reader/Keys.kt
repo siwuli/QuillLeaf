@@ -271,7 +271,7 @@ fun DeviceDiagnostics() {
             SwitchRow("本次翻页计时", policy.traceEnabled) { policy.trace(it) }
             if (policy.traceEnabled) {
                 SettingDivider()
-                Text("只留最近 12 次，关闭即清空。无法测量实体屏显色时间。", Modifier.padding(horizontal = 14.dp, vertical = 8.dp), fontSize = 13.sp)
+                Text("翻页与输入各留最近 12 条，关闭即清空。无法测量实体屏显色时间；输入时间来自事件时间戳。", Modifier.padding(horizontal = 14.dp, vertical = 8.dp), fontSize = 13.sp)
                 val report = policy.timings.report()
                 if (report.lines().size > 4) {
                     Text(report, Modifier.padding(horizontal = 14.dp), fontSize = 12.sp, lineHeight = 17.sp)

@@ -384,6 +384,16 @@ fun Reader(
         row.nav = value.optInt("nav", -1)
         row.range = value.optInt("range", -1)
         row.waitFrame = value.optInt("waitFrame", -1)
+        row.cacheHit = when {
+            !value.has("cache") || value.isNull("cache") -> -1
+            value.optBoolean("cache") -> 1
+            else -> 0
+        }
+        row.prepareMs = value.optInt("prepare", -1)
+        row.generation = value.optInt("generation", -1)
+        row.cfiMs = value.optInt("cfi", -1)
+        row.cfiPrepared = value.optBoolean("cfiPrepared", false)
+        row.commitMs = value.optInt("commit", -1)
         return row
     }
     fun handle(type: String, msg: JSONObject) {
@@ -415,12 +425,20 @@ fun Reader(
                 db.put("opened", b.key)
             }
             "place" -> {
-                place = msg.getJSONObject("value")
+                val value = msg.getJSONObject("value")
+                place = value
+                val web = view as? ReadingWebView
+                // The bridge has already submitted this save to ProgressQueue
+                // before the main thread sees it. Draw now; completedTurn still
+                // waits for the real turned message and its E Ink policy.
+                if (web != null && value.optBoolean("save") && msg.optBoolean("staticPage") && screen.fastPages) {
+                    val sample = if (screen.traceEnabled) screen.timings.find(msg.optInt("traceId")) else null
+                    web.requestEarlyDraw(value.str("cfi"), sample)
+                }
             }
             "turnBegin" -> if (screen.traceEnabled) {
                 val v = view as? ReadingWebView ?: return
                 val payload = msg.optJSONObject("value") ?: return
-                v.drawSamples.clear() // A future input must not supply the preceding draw time.
                 val id = payload.optInt("id")
                 val row = if (id < 0) screen.timings.touch(id, v.lastUp, v.lastDispatch)
                     else screen.timings.find(id) ?: return
@@ -435,7 +453,7 @@ fun Reader(
                     val chapter = it.optBoolean("chapterChanged")
                     val picture = it.optBoolean("picture")
                     val direct = it.optBoolean("staticPage") && screen.fastPages
-                    web.presentPage(direct, sample) {
+                    web.presentPage(direct, it.str("cfi"), sample) {
                         screen.completedTurn(web, chapter, picture, sample)
                     }
                 }
@@ -481,12 +499,15 @@ fun Reader(
 
     DisposableEffect(Unit) {
         onDispose {
+            activity.inputTrace = null
             // A reader visit only retires its own session. The Store-owned,
             // per-book queue remains available to the next visit.
             (view as? ReadingWebView)?.apply {
                 messenger?.deactivate()
                 messenger = null
                 drawSamples.clear()
+                callbackDrawSamples.clear()
+                presentationRequests.clear()
             }
             if (!progress.closeAndFlush(2000L)) {
                 Log.w("QuillLeaf", "Reading progress flush failed while closing")
@@ -511,6 +532,7 @@ fun Reader(
     }
     LaunchedEffect(view, screen.traceEnabled) {
         (view as? ReadingWebView)?.tracing = screen.traceEnabled
+        activity.inputTrace = if (screen.traceEnabled) screen.timings::input else null
     }
     LaunchedEffect(engineConfig, loading) {
         if (!loading) command("config", engineConfig)
@@ -524,7 +546,6 @@ fun Reader(
             ReaderKeySession(
                 { forward, input, dispatch ->
                     if (screen.traceEnabled) {
-                        (view as? ReadingWebView)?.drawSamples?.clear()
                         val sample = screen.timings.key(input, dispatch, android.os.SystemClock.uptimeMillis())
                         command("turn", JSONObject().put("forward", forward).put("id", sample.id))
                     } else command("turn", forward)

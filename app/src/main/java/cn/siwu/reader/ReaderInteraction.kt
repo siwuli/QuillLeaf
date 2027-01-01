@@ -65,8 +65,20 @@ internal class ReadingWebView(context: Context): WebView(context) {
     var lastUp = 0L
     var lastDispatch = 0L
     val drawSamples = mutableListOf<TurnSample>()
+    val callbackDrawSamples = mutableListOf<TurnSample>()
+    internal var drawSerial = 0L
+    internal val presentationRequests = LinkedHashMap<String, Long>()
+    fun requestEarlyDraw(cfi: String, sample: TurnSample?) {
+        if (!isAttachedToWindow || messenger == null || cfi.isEmpty()) return
+        presentationRequests.remove(cfi)
+        presentationRequests[cfi] = drawSerial
+        while (presentationRequests.size > 4)
+            presentationRequests.remove(presentationRequests.keys.first())
+        if (sample != null && tracing && sample.draw == 0L && drawSamples.size < 12 && sample !in drawSamples)
+            drawSamples.add(sample)
+        invalidate()
+    }
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
-        if (tracing && event.actionMasked == android.view.MotionEvent.ACTION_DOWN) drawSamples.clear()
         if (tracing && event.actionMasked == android.view.MotionEvent.ACTION_UP) {
             lastUp = event.eventTime
             lastDispatch = android.os.SystemClock.uptimeMillis()
@@ -75,10 +87,17 @@ internal class ReadingWebView(context: Context): WebView(context) {
     }
     override fun onDraw(canvas: android.graphics.Canvas) {
         super.onDraw(canvas)
+        drawSerial++
+        val now = android.os.SystemClock.uptimeMillis()
         if (drawSamples.isNotEmpty()) {
-            val now = android.os.SystemClock.uptimeMillis()
-            drawSamples.forEach { it.draw = now }
+            val waiting = drawSamples.toList()
             drawSamples.clear()
+            waiting.forEach { it.draw = now }
+        }
+        if (callbackDrawSamples.isNotEmpty()) {
+            val waiting = callbackDrawSamples.toList()
+            callbackDrawSamples.clear()
+            waiting.forEach { it.callbackDraw = now }
         }
     }
     private var selectionMode: ActionMode? = null
