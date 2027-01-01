@@ -607,7 +607,12 @@ export class Paginator extends HTMLElement {
             })
             doc.addEventListener('focusin', e => this.scrolled ? null :
                 // NOTE: `requestAnimationFrame` is needed in WebKit
-                requestAnimationFrame(() => this.#scrollToAnchor(e.target)))
+                requestAnimationFrame(() => {
+                    // A page key may blur an auto-focused link before this frame.
+                    // Never move the reader for a retired document or stale focus.
+                    if (doc === this.#view?.document && doc.activeElement === e.target)
+                        this.#scrollToAnchor(e.target)
+                }))
         })
 
         this.#mediaQueryListener = () => {
@@ -789,6 +794,15 @@ export class Paginator extends HTMLElement {
     }
     get pages() {
         return Math.round(this.viewSize / this.size)
+    }
+    // Chromium can scroll to the first link before the Android key reaches
+    // the bridge, bypassing Foliate navigation entirely. Undo just that raw
+    // scroll, relative to the last committed bounds. No relocate or synthetic turn.
+    restorePageAfterLinkFocus() {
+        if (this.scrolled || this.#locked || this.#animation || this.#touchScrolled ||
+            !this.#scrollBounds || globalThis.visualViewport?.scale > 1) return
+        const [offset] = this.#scrollBounds
+        if (this.#container[this.scrollProp] !== offset) this.#container[this.scrollProp] = offset
     }
     scrollBy(dx, dy) {
         const delta = this.#vertical ? dy : dx

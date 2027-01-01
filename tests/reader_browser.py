@@ -516,6 +516,43 @@ def anchor_checks(page):
     assert page.evaluate("document.querySelector('foliate-view').renderer.page")==target_page
     print('startup target reconciled after delayed anchor relocation; passive place saves=0')
 
+    # A native page key switches Android out of touch mode. Simulate WebView
+    # giving the first footnote focus immediately before and during the turn.
+    for before in (True,False):
+        start(page)
+        check=page.evaluate("""async before => {
+            const r=document.querySelector('foliate-view').renderer
+            const doc=r.getContents()[0].doc
+            const link=doc.querySelector('a[href]')
+            const focus=()=>link.focus({preventScroll:true})
+            if(before) focus()
+            const pending=reader('turn',true)
+            if(!before) focus()
+            await pending
+            await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+            return [r.page,doc.activeElement===link]
+        }""",before)
+        assert check == [2,False] and turned_count()==1 and len(saved_places())==1, check
+    print('incidental link focus before and during first key did not rewind the page')
+
+    # After resize, there is no startup target. WebView scrolls the overflow
+    # container implicitly on keyboard focus without a Foliate relocation.
+    start(page,location=location)
+    page.evaluate("window.dispatchEvent(new Event('resize'))")
+    page.wait_for_timeout(230)
+    drift=page.evaluate("""async () => {
+        const r=document.querySelector('foliate-view').renderer
+        const before=r.page
+        r.getContents()[0].doc.querySelector('a[href]').focus({preventScroll:true})
+        r.scrollBy(-r.size,0)
+        const transient=r.page
+        await reader('turn',true)
+        return {before, transient, after:r.page}
+    }""")
+    assert drift['transient'] < drift['before'] and drift['after']==drift['before']+1, drift
+    assert turned_count()==1 and len(saved_places())==1
+    print('post-resize native focus scroll corrected before turn',drift)
+
     # The very first turn overlaps the displaced anchor in the same JS task.
     # It must run once from the saved page, not from the transient first page.
     start(page,location=location)

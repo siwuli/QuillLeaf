@@ -272,6 +272,15 @@ function tap(x, y) {
     else if (x > 1 - prefs.zone / 100) turn(!prefs.reverse)
     else send('bar', true)
 }
+// Android can move focus to the first footnote when leaving touch mode.
+// Cancel only incidental link focus during a native page-key command. Keep
+// normal Tab traversal, link activation and selection available otherwise.
+let pageKeys = 0
+function releaseLink(element) {
+    if (!element?.matches?.('a[href]')) return
+    element.blur()
+    view.renderer.restorePageAfterLinkFocus?.()
+}
 function keyFocus(doc) {
     for (const link of doc.querySelectorAll('a[href]')) {
         if (prefs.keys && !link.hasAttribute('tabindex')) {
@@ -285,6 +294,9 @@ function keyFocus(doc) {
 }
 function gestures(doc, index) {
     keyFocus(doc)
+    doc.addEventListener('focusin', e => {
+        if (pageKeys) releaseLink(e.target)
+    }, true)
     let start, swiped = false
 
     doc.addEventListener('touchstart', e => {
@@ -483,7 +495,13 @@ async function command(type, arg) {
         return
     }
     if (['turn','jump','fraction','chapter'].includes(type)) annotations.block(false)
-    if (type === 'turn') await turn(arg)
+    if (type === 'turn') {
+        pageKeys++
+        try {
+            for (const { doc } of view.renderer.getContents()) releaseLink(doc.activeElement)
+            await turn(arg)
+        } finally { pageKeys-- }
+    }
     if (type === 'jump') {
         annotations.clear()
         navigationBusy++
