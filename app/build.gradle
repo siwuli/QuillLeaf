@@ -13,18 +13,22 @@ android {
         applicationId 'cn.siwu.reader'
         minSdk 28
         targetSdk 35
-        versionCode 11
+        versionCode 15
         versionName '1.0.0'
     }
     buildTypes {
         debug {
             applicationIdSuffix '.candidate'
-            versionNameSuffix '-rc3'
+            versionNameSuffix '-debug'
             // Opt in for a small, installable candidate; normal edit/build stays fast.
             if (providers.gradleProperty('compactCandidate').orNull == 'true') {
                 minifyEnabled true
                 proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'candidate.pro'
             }
+        }
+        release {
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'candidate.pro'
         }
     }
     buildFeatures { compose true; buildConfig true }
