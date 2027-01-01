@@ -418,6 +418,9 @@ def test_viewport_and_reopen(browser):
         page.wait_for_timeout(120)
         zoomed = state(page)
         assert zoomed["cfi"] == before_zoom["cfi"]
+        zoom_turn = turn(page, True)
+        assert zoom_turn["trace"].get("generation", -1) != after["trace"].get("generation"), zoom_turn["trace"]
+        assert zoom_turn["trace"].get("cache") is False, zoom_turn["trace"]
         cdp.send("Emulation.setPageScaleFactor", {"pageScaleFactor": 1})
         page.wait_for_timeout(120)
         page.set_viewport_size({"width": 360, "height": 578})
