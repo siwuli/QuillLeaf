@@ -17,7 +17,7 @@ Object.groupBy ??= (xs, fn) => {
     for (const x of xs) (result[fn(x, i++)] ??= []).push(x)
     return result
 }
-const send = (type, value) => Siwu.post(JSON.stringify({ type, value }))
+const send = (type, value, extra) => Siwu.post(JSON.stringify({ type, value, ...extra }))
 const view = document.createElement('foliate-view')
 document.body.append(view)
 let prefs, ready = false, moved = false, restoredPercent = null
@@ -31,6 +31,7 @@ let navVersion = 0, barrierVersion = 0, navigationBusy = 0
 let layoutEpoch = 0, startupTarget = null, startupToken = 0
 let lastTurnChapter = false, lastTurnPicture = false
 let lastCfi = '', lastSave = '', moveStartCfi = '', reflow
+let activeTurnTrace = 0
 // Use a separate CSS family for each actual file. Replacing a single face under the
 // same name can leave a previous face visible while Android WebView reflows.
 const faceName = url => 'Siwu_' + url.split('/').pop().replace(/[^a-zA-Z0-9]/g, '_')
@@ -71,6 +72,7 @@ const staticMode = () => !!prefs.fastPages && !scrolling() && !view.isFixedLayou
 const signal = (invalidate = true) => {
     if (!ready) return
     cancelReflow()
+    view.renderer.cancelPrepare?.()
     if (invalidate) navVersion++
     moved = true
     moveStartCfi = lastCfi
@@ -88,6 +90,7 @@ const WEIGHTS = [400, 500, 600, 700]
 // A page counts only after the engine has actually settled on another page.
 // Blocked turns, boundary no-ops, selection locks and reflows never emit turned.
 const performTurn = async (forward, trace) => {
+    view.renderer.cancelPrepare?.()
     if (annotations.locked()) return false
     const version = navVersion
     const barrier = barrierVersion
@@ -108,12 +111,29 @@ const performTurn = async (forward, trace) => {
     const from = lastSection
     const begin = trace ? performance.now() : 0
     if (trace) view.renderer.measureRange = true
-    const result = forward ? await view.next() : await view.prev()
+    if (trace) {
+        view.renderer.lastCacheHit = null
+        view.renderer.lastPrepareMs = 0
+        view.renderer.lastCacheGeneration = -1
+        view.renderer.lastCommitMs = 0
+        view.lastCfiMs = 0
+        view.lastCfiPrepared = false
+    }
+    activeTurnTrace = trace ? trace.id : 0
+    let result
+    try { result = forward ? await view.next() : await view.prev() }
+    finally { activeTurnTrace = 0 }
     const placed = trace ? performance.now() : 0
     if (trace) {
         trace.recovery = Math.round(begin - trace.run)
         trace.nav = Math.round(placed - begin)
         trace.range = Math.round(view.renderer.rangeMs ?? 0)
+        trace.cache = view.renderer.lastCacheHit === null ? null : !!view.renderer.lastCacheHit
+        trace.prepare = Math.round(view.renderer.lastPrepareMs ?? 0)
+        trace.generation = view.renderer.lastCacheGeneration ?? -1
+        trace.cfi = Math.round(view.lastCfiMs ?? 0)
+        trace.cfiPrepared = !!view.lastCfiPrepared
+        trace.commit = Math.round(view.renderer.lastCommitMs ?? 0)
     }
     // A committed same-section static page has no asynchronous scroll to settle.
     // Keep one frame boundary between queued turns, two on all other paths.
@@ -381,9 +401,11 @@ view.addEventListener('relocate', ({ detail: d }) => {
     }
     const fixed = view.isFixedLayout === true
     const paginated = !scrolling() && !fixed
-    const textPages = paginated && r.pages > 2 ? r.pages - 2 : 0
+    const pageCount = d.pages ?? r.pages
+    const pageNumber = d.page ?? r.page
+    const textPages = paginated && pageCount > 2 ? pageCount - 2 : 0
     const onRealPage = fixed || scrolling() ||
-        (textPages > 0 && r.page >= 1 && r.page <= textPages && !!d.range)
+        (textPages > 0 && pageNumber >= 1 && pageNumber <= textPages && !!d.range)
     if (!onRealPage) {
         if (passive && ready) scheduleStartupReconcile()
         return
@@ -391,7 +413,7 @@ view.addEventListener('relocate', ({ detail: d }) => {
     const actualPercent = Math.max(0, Math.min(100, 100 * (d.fraction ?? 0)))
     const pos = { cfi: d.cfi, href: d.pageItem?.href ?? d.tocItem?.href ?? '', percentage: passive ? actualPercent : (restoredPercent ?? actualPercent) }
 
-    const page = paginated && textPages > 0 ? r.page + ' / ' + textPages : ''
+    const page = paginated && textPages > 0 ? pageNumber + ' / ' + textPages : ''
     const name = d.tocItem?.label || '第 ' + ((d.section?.current ?? 0) + 1) + ' 章'
     const samePageTurn = !!moveStartCfi && d.cfi === moveStartCfi
     lastCfi = d.cfi
@@ -418,7 +440,8 @@ view.addEventListener('relocate', ({ detail: d }) => {
         lastTurnChapter = chapterChanged
         lastTurnPicture = picture
     }
-    send('place', { ...pos, page, name, save, signature, section, chapterChanged, picture, hasPrev, hasNext })
+    send('place', { ...pos, page, name, save, signature, section, chapterChanged, picture, hasPrev, hasNext },
+        { staticPage: staticMode(), traceId: activeTurnTrace })
     if (passive) {
         if (ready) scheduleStartupReconcile()
         return

@@ -67,7 +67,7 @@ const getBoundingClientRect = target => {
     return new DOMRect(left, top, right - left, bottom - top)
 }
 
-const getVisibleRange = (doc, start, end, mapRect) => {
+const makeVisibleRangeScanner = (doc, start, end, mapRect) => {
     // first get all visible nodes
     const acceptNode = node => {
         const name = node.localName?.toLowerCase()
@@ -96,35 +96,59 @@ const getVisibleRange = (doc, start, end, mapRect) => {
         return FILTER_SKIP
     }
     const walker = doc.createTreeWalker(doc.body, filter, { acceptNode })
-    const nodes = []
-    for (let node = walker.nextNode(); node; node = walker.nextNode())
-        nodes.push(node)
-
-    // we're only interested in the first and last visible nodes
-    const from = nodes[0] ?? doc.body
-    const to = nodes[nodes.length - 1] ?? from
-
-    // find the offset at which visibility changes
-    const startOffset = from.nodeType === 1 ? 0
-        : bisectNode(doc, from, (a, b) => {
-            const p = mapRect(getBoundingClientRect(a))
-            const q = mapRect(getBoundingClientRect(b))
-            if (p.right < start && q.left > start) return 0
-            return q.left > start ? -1 : 1
-        })
-    const endOffset = to.nodeType === 1 ? 0
-        : bisectNode(doc, to, (a, b) => {
-            const p = mapRect(getBoundingClientRect(a))
-            const q = mapRect(getBoundingClientRect(b))
-            if (p.right < end && q.left > end) return 0
-            return q.left > end ? -1 : 1
-        })
-
-    const range = doc.createRange()
-    range.setStart(from, startOffset)
-    range.setEnd(to, endOffset)
-    return range
+    let from, to, walked = false, range = null
+    const finish = () => {
+        if (range) return range
+        const first = from ?? doc.body
+        const last = to ?? first
+        // find the offset at which visibility changes
+        const startOffset = first.nodeType === 1 ? 0
+            : bisectNode(doc, first, (a, b) => {
+                const p = mapRect(getBoundingClientRect(a))
+                const q = mapRect(getBoundingClientRect(b))
+                if (p.right < start && q.left > start) return 0
+                return q.left > start ? -1 : 1
+            })
+        const endOffset = last.nodeType === 1 ? 0
+            : bisectNode(doc, last, (a, b) => {
+                const p = mapRect(getBoundingClientRect(a))
+                const q = mapRect(getBoundingClientRect(b))
+                if (p.right < end && q.left > end) return 0
+                return q.left > end ? -1 : 1
+            })
+        range = doc.createRange()
+        range.setStart(first, startOffset)
+        range.setEnd(last, endOffset)
+        return range
+    }
+    return {
+        step(deadline = performance.now() + 3, maxNodes = 48) {
+            if (range) return range
+            if (!walked) {
+                let count = 0
+                while (count < maxNodes) {
+                    if ((count & 7) === 0 && performance.now() >= deadline) return null
+                    const node = walker.nextNode()
+                    if (!node) { walked = true; break }
+                    // only the first and last visible nodes matter
+                    if (!from) from = node
+                    to = node
+                    count++
+                }
+                if (!walked) return null
+            }
+            if (performance.now() >= deadline) return null
+            return finish()
+        },
+    }
 }
+
+const getVisibleRange = (doc, start, end, mapRect) =>
+    makeVisibleRangeScanner(doc, start, end, mapRect).step(Infinity, Infinity)
+
+const PAGE_CACHE_LIMIT = 3
+const PREPARE_SLICE_MS = 3
+const PREPARE_SLICE_NODES = 48
 
 const selectionIsBackward = sel => {
     const range = document.createRange()
@@ -438,6 +462,23 @@ export class Paginator extends HTMLElement {
     #touchState
     #touchScrolled
     #lastVisibleRange
+    #cache = new Map()
+    #cacheGeneration = 0
+    #docIds = new WeakMap()
+    #docId = 0
+    #mutationObserver
+    #prepareCFI
+    #prepareIdle
+    #prepareJobs = []
+    #prepareToken = 0
+    #lastSnapshot
+    #lastTurnDir = 1
+    #viewportChanged = () => this.#invalidateLayout()
+    lastCacheHit = null
+    lastPrepareMs = 0
+    lastCacheGeneration = -1
+    lastCfiMs = 0
+    lastCommitMs = 0
     constructor() {
         super()
         this.#root.innerHTML = `<style>
@@ -634,6 +675,7 @@ export class Paginator extends HTMLElement {
             this.#background.style.background = getBackground(this.#view.document)
         }
         this.#mediaQuery.addEventListener('change', this.#mediaQueryListener)
+        globalThis.visualViewport?.addEventListener('resize', this.#viewportChanged)
     }
     attributeChangedCallback(name, _, value) {
         switch (name) {
@@ -674,6 +716,8 @@ export class Paginator extends HTMLElement {
         })
     }
     #createView() {
+        this.#invalidateLayout()
+        this.#columnOffset = null
         if (this.#view) {
             this.#view.destroy()
             this.#container.removeChild(this.#view.element)
@@ -681,6 +725,7 @@ export class Paginator extends HTMLElement {
         this.#view = new View({
             container: this,
             onExpand: () => {
+                this.#invalidateLayout()
                 // The previous view's anchor must not relocate a new static
                 // chapter before #display applies its actual destination.
                 if (!this.#loadingStaticSection) this.#scrollToAnchor(this.#anchor)
@@ -900,16 +945,16 @@ export class Paginator extends HTMLElement {
         })
     }
     // allows one to process rects as if they were LTR and horizontal
-    #getRectMapper() {
+    #getRectMapper(snapshot) {
         if (this.scrolled) {
-            const size = this.viewSize
+            const size = snapshot?.viewSize ?? this.viewSize
             const margin = this.#margin
             return this.#vertical
                 ? ({ left, right }) =>
                     ({ left: size - right - margin, right: size - left - margin })
                 : ({ top, bottom }) => ({ left: top + margin, right: bottom + margin })
         }
-        const pxSize = this.pages * this.size
+        const pxSize = snapshot ? snapshot.pages * snapshot.size : this.pages * this.size
         return this.#rtl
             ? ({ left, right }) =>
                 ({ left: pxSize - right, right: pxSize - left })
@@ -947,23 +992,13 @@ export class Paginator extends HTMLElement {
         return animation
     }
     async #scrollTo(offset, reason, smooth) {
-        const element = this.#container
-        const { scrollProp, size } = this
         this.#cancelScrollAnimation()
         if (this.staticPages && this.#view) {
-            // Move the positioned wrapper itself. Unlike scrollLeft/scrollTop this
-            // cannot launch an asynchronous WebView scroll. No GPU layer hints.
-            const edge = this.#vertical ? 'top' : 'left'
-            const limit = Math.max(0, this.viewSize - size)
-            const actual = (this.#rtl ? -1 : 1) * Math.min(limit, Math.abs(offset))
-            const style = this.#view.element.style
-            this.#columnOffset = actual
-            style[edge === 'left' ? 'top' : 'left'] = ''
-            style[edge] = (-actual) + 'px'
-            this.#scrollBounds = [actual, this.atStart ? 0 : size, this.atEnd ? 0 : size]
-            this.#afterScroll(reason)
-            return true
+            const snapshot = this.#staticMetrics()
+            return this.#scrollToStatic(Math.round(Math.abs(offset) / snapshot.size), reason, snapshot)
         }
+        const element = this.#container
+        const { scrollProp, size } = this
         if (this.#columnOffset !== null) {
             this.#columnOffset = null
             if (this.#view) {
@@ -1009,6 +1044,7 @@ export class Paginator extends HTMLElement {
         return true
     }
     async #scrollToPage(page, reason, smooth) {
+        if (this.staticPages) return this.#scrollToStatic(page, reason)
         const offset = this.size * (this.#rtl ? -page : page)
         return this.#scrollTo(offset, reason, smooth)
     }
@@ -1016,6 +1052,7 @@ export class Paginator extends HTMLElement {
         return this.#scrollToAnchor(anchor, select ? 'selection' : 'navigation')
     }
     async #scrollToAnchor(anchor, reason = 'anchor') {
+        this.#cancelPrepare()
         this.#anchor = anchor
         const rects = uncollapse(anchor)?.getClientRects?.()
         // if anchor is an element or a range
@@ -1091,6 +1128,7 @@ export class Paginator extends HTMLElement {
             } finally {
                 this.#loadingStaticSection = false
             }
+            this.#watchDocument(view.document)
             this.dispatchEvent(new CustomEvent('create-overlayer', {
                 detail: {
                     doc: view.document, index,
@@ -1129,6 +1167,248 @@ export class Paginator extends HTMLElement {
         const resolved = await target
         if (this.#canGoToIndex(resolved.index)) return this.#goTo(resolved)
     }
+    invalidatePages() {
+        this.#invalidateLayout()
+    }
+    set prepareCFI(handler) {
+        this.#prepareCFI = handler
+    }
+    cancelPrepare() {
+        this.#cancelPrepare()
+    }
+    #invalidateLayout() {
+        this.#cacheGeneration++
+        this.#cache.clear()
+        this.#cancelPrepare()
+        this.#lastSnapshot = null
+    }
+    #cancelPrepare() {
+        this.#prepareToken++
+        if (this.#prepareIdle) {
+            this.#prepareIdle()
+            this.#prepareIdle = null
+        }
+        this.#prepareJobs = []
+    }
+    #scheduleIdle(run) {
+        if (typeof globalThis.requestIdleCallback === 'function') {
+            const id = globalThis.requestIdleCallback(run, { timeout: 180 })
+            this.#prepareIdle = () => globalThis.cancelIdleCallback(id)
+        } else {
+            const id = globalThis.setTimeout(() => run(null), 0)
+            this.#prepareIdle = () => globalThis.clearTimeout(id)
+        }
+    }
+    #watchDocument(doc) {
+        this.#mutationObserver?.disconnect()
+        this.#mutationObserver = null
+        const Observer = doc.defaultView?.MutationObserver ?? globalThis.MutationObserver
+        if (!Observer || !doc.documentElement) return
+        const observer = new Observer(() => this.#invalidateLayout())
+        observer.observe(doc.documentElement, {
+            subtree: true, childList: true, characterData: true, attributes: true,
+            attributeFilter: ['style', 'class', 'dir', 'hidden', 'src', 'href', 'width', 'height'],
+        })
+        this.#mutationObserver = observer
+        doc.addEventListener('load', e => {
+            const name = e.target?.localName
+            if (e.target === doc || name === 'img' || name === 'video' || name === 'svg')
+                this.#invalidateLayout()
+        }, true)
+        doc.fonts?.addEventListener?.('loadingdone', () => this.#invalidateLayout())
+    }
+    #staticMetrics() {
+        const size = this.size
+        const viewSize = this.viewSize
+        return {
+            doc: this.#view?.document,
+            index: this.#index,
+            size, viewSize,
+            pages: Math.round(viewSize / size),
+            rtl: this.#rtl, vertical: this.#vertical,
+            scale: globalThis.visualViewport?.scale ?? 1,
+        }
+    }
+    #staticPage(snapshot) {
+        return Math.floor((Math.abs(this.#columnOffset ?? 0) + snapshot.size / 2) / snapshot.size)
+    }
+    #staticRangeQuery(snapshot, page) {
+        const size = snapshot.rtl ? -snapshot.size : snapshot.size
+        const start = page * snapshot.size - size
+        return { start, end: start + snapshot.size, mapRect: this.#getRectMapper(snapshot) }
+    }
+    #cacheKey(snapshot, page, generation) {
+        let id = this.#docIds.get(snapshot.doc)
+        if (!id) {
+            id = ++this.#docId
+            this.#docIds.set(snapshot.doc, id)
+        }
+        return [id, snapshot.index, generation, page, snapshot.size, snapshot.viewSize,
+            snapshot.rtl ? 1 : 0, snapshot.vertical ? 1 : 0, snapshot.scale].join('|')
+    }
+    #validCached(entry, snapshot, page, generation) {
+        if (!entry || entry.generation !== generation || entry.doc !== snapshot.doc ||
+            entry.index !== snapshot.index || entry.page !== page) return false
+        const { range } = entry
+        const start = range.startContainer, end = range.endContainer
+        if (start.ownerDocument !== snapshot.doc || end.ownerDocument !== snapshot.doc ||
+            !start.isConnected || !end.isConnected) return false
+        const length = node => node.nodeType === 1 ? node.childNodes.length : node.nodeValue?.length ?? 0
+        return range.startOffset >= 0 && range.startOffset <= length(start) &&
+            range.endOffset >= 0 && range.endOffset <= length(end)
+    }
+    #putCache(entry) {
+        this.#cache.set(entry.key, entry)
+        while (this.#cache.size > PAGE_CACHE_LIMIT)
+            this.#cache.delete(this.#cache.keys().next().value)
+    }
+    #staticRange(snapshot, page) {
+        const begin = performance.now()
+        const records = this.#mutationObserver?.takeRecords?.()
+        if (records?.length) this.#invalidateLayout()
+        const generation = this.#cacheGeneration
+        const key = this.#cacheKey(snapshot, page, generation)
+        let entry = this.#cache.get(key)
+        const hit = this.#validCached(entry, snapshot, page, generation)
+        if (!hit) {
+            this.#cancelPrepare()
+            const query = this.#staticRangeQuery(snapshot, page)
+            const range = getVisibleRange(snapshot.doc, query.start, query.end, query.mapRect)
+            entry = {
+                key, doc: snapshot.doc, index: snapshot.index, page, generation,
+                range, cfi: null, prepared: false, cost: 0,
+            }
+            this.#putCache(entry)
+        }
+        const rangeMs = performance.now() - begin
+        let cfiMs = 0
+        if (!entry.cfi) {
+            const cfiBegin = performance.now()
+            const cfi = this.#prepareCFI?.(snapshot.index, entry.range) ?? null
+            cfiMs = performance.now() - cfiBegin
+            entry.cfi = cfi
+        }
+        this.lastCacheHit = hit
+        this.lastPrepareMs = hit ? entry.cost : 0
+        this.lastCacheGeneration = entry.generation
+        this.lastCfiMs = cfiMs
+        if (this.measureRange) this.rangeMs = rangeMs
+        return { entry, range: entry.range.cloneRange(), cfiMs }
+    }
+    #finishStatic(reason, snapshot, page, range, entry, cfiMs) {
+        this.#lastVisibleRange = range
+        // don't set new anchor if relocation was to scroll to anchor
+        if (reason !== 'selection' && reason !== 'navigation' && reason !== 'anchor')
+            this.#anchor = range
+        else this.#justAnchored = true
+        const index = this.#index
+        const detail = {
+            reason, range, index, page, pages: snapshot.pages, size: snapshot.size,
+            cfi: entry.cfi, cfiMs,
+        }
+        if (snapshot.pages > 0) {
+            this.#header.style.visibility = page > 1 ? 'visible' : 'hidden'
+            detail.fraction = (page - 1) / (snapshot.pages - 2)
+            detail.size = 1 / (snapshot.pages - 2)
+        }
+        snapshot.page = page
+        this.#lastSnapshot = snapshot
+        this.dispatchEvent(new CustomEvent('relocate', { detail }))
+        this.#schedulePrepare(page, snapshot)
+    }
+    #scrollToStatic(page, reason, snapshot) {
+        snapshot ??= this.#staticMetrics()
+        const { size, viewSize, pages } = snapshot
+        const target = Math.max(0, Math.min(pages - 1, page))
+        const actual = (this.#rtl ? -1 : 1) * Math.min(Math.max(0, viewSize - size), target * size)
+        const current = Math.floor((Math.abs(actual) + size / 2) / size)
+        const atStart = this.#adjacentIndex(-1) == null && current <= 1
+        const atEnd = this.#adjacentIndex(1) == null && current >= pages - 2
+        const { entry, range, cfiMs } = this.#staticRange(snapshot, current)
+        const commitBegin = performance.now()
+        if (this.#columnOffset !== actual) {
+            const style = this.#view.element.style
+            const edge = this.#vertical ? 'top' : 'left'
+            const other = edge === 'left' ? 'top' : 'left'
+            if (style[other]) style[other] = ''
+            style[edge] = (-actual) + 'px'
+        }
+        this.lastCommitMs = performance.now() - commitBegin
+        this.#columnOffset = actual
+        this.#scrollBounds = [actual, atStart ? 0 : size, atEnd ? 0 : size]
+        this.#finishStatic(reason, snapshot, current, range, entry, cfiMs)
+        return true
+    }
+    #schedulePrepare(page, snapshot) {
+        if (!this.staticPages || this.scrolled || !this.#view || !snapshot.doc) return
+        const generation = this.#cacheGeneration
+        if (this.#lastSnapshot !== snapshot) return
+        const dir = this.#lastTurnDir || 1
+        const desired = new Set([this.#cacheKey(snapshot, page, generation)])
+        const targets = []
+        for (const offset of [dir, -dir]) {
+            const target = page + offset
+            if (target < 1 || target > snapshot.pages - 2 || targets.includes(target)) continue
+            const key = this.#cacheKey(snapshot, target, generation)
+            desired.add(key)
+            if (!this.#cache.has(key)) targets.push(target)
+        }
+        for (const key of this.#cache.keys())
+            if (!desired.has(key)) this.#cache.delete(key)
+        this.#cancelPrepare()
+        if (!targets.length) return
+        const token = this.#prepareToken
+        const jobs = targets.map(target => ({ page: target, scanner: null, cost: 0 }))
+        this.#prepareJobs = jobs
+        const valid = () => token === this.#prepareToken && this.#lastSnapshot === snapshot &&
+            generation === this.#cacheGeneration && this.#view?.document === snapshot.doc &&
+            this.#index === snapshot.index && this.staticPages && !this.scrolled &&
+            (globalThis.visualViewport?.scale ?? 1) === snapshot.scale
+        const schedule = () => {
+            if (!valid()) return
+            this.#scheduleIdle(deadline => {
+                this.#prepareIdle = null
+                if (!valid()) return
+                const records = this.#mutationObserver?.takeRecords?.()
+                if (records?.length) {
+                    this.#invalidateLayout()
+                    return
+                }
+                const job = jobs[0]
+                const key = this.#cacheKey(snapshot, job.page, generation)
+                if (this.#cache.has(key)) {
+                    jobs.shift()
+                } else {
+                    const begin = performance.now()
+                    const remaining = deadline?.timeRemaining?.() ?? PREPARE_SLICE_MS
+                    const end = begin + Math.min(PREPARE_SLICE_MS, Math.max(0.5, remaining))
+                    if (!job.scanner) {
+                        const query = this.#staticRangeQuery(snapshot, job.page)
+                        job.scanner = makeVisibleRangeScanner(snapshot.doc, query.start, query.end, query.mapRect)
+                    }
+                    const range = job.scanner.step(end, PREPARE_SLICE_NODES)
+                    job.cost += performance.now() - begin
+                    if (!valid()) return
+                    if (range) {
+                        if (!this.#cache.has(key)) {
+                            const cfiBegin = performance.now()
+                            const cfi = this.#prepareCFI?.(snapshot.index, range) ?? null
+                            job.cost += performance.now() - cfiBegin
+                            if (!valid()) return
+                            this.#putCache({
+                                key, doc: snapshot.doc, index: snapshot.index, page: job.page,
+                                generation, range, cfi, prepared: true, cost: job.cost,
+                            })
+                        }
+                        jobs.shift()
+                    }
+                }
+                if (jobs.length) schedule()
+                else this.#prepareJobs = []
+            })
+        }
+        schedule()
+    }
     #scrollPrev(distance) {
         if (!this.#view) return Promise.resolve({ shouldGo: true, cancelled: false })
         if (this.scrolled) {
@@ -1136,6 +1416,17 @@ export class Paginator extends HTMLElement {
                 Math.max(0, this.start - (distance ?? this.size)), null, true)
                 .then(committed => ({ shouldGo: false, cancelled: !committed }))
             return Promise.resolve({ shouldGo: true, cancelled: false })
+        }
+        if (this.staticPages) {
+            const snapshot = this.#staticMetrics()
+            const current = this.#staticPage(snapshot)
+            if (this.#adjacentIndex(-1) == null && current <= 1)
+                return Promise.resolve({ shouldGo: false, cancelled: false })
+            const page = current - 1
+            if (page <= 0) return Promise.resolve({ shouldGo: true, cancelled: false })
+            return Promise.resolve(this.#scrollToStatic(page, 'page', snapshot)).then(committed => ({
+                shouldGo: committed && page <= 0, cancelled: !committed,
+            }))
         }
         if (this.atStart) return Promise.resolve({ shouldGo: false, cancelled: false })
         const page = this.page - 1
@@ -1152,6 +1443,17 @@ export class Paginator extends HTMLElement {
                 Math.min(this.viewSize, distance ? this.start + distance : this.end), null, true)
                 .then(committed => ({ shouldGo: false, cancelled: !committed }))
             return Promise.resolve({ shouldGo: true, cancelled: false })
+        }
+        if (this.staticPages) {
+            const snapshot = this.#staticMetrics()
+            const current = this.#staticPage(snapshot)
+            if (this.#adjacentIndex(1) == null && current >= snapshot.pages - 2)
+                return Promise.resolve({ shouldGo: false, cancelled: false })
+            const page = current + 1
+            if (page >= snapshot.pages - 1) return Promise.resolve({ shouldGo: true, cancelled: false })
+            return Promise.resolve(this.#scrollToStatic(page, 'page', snapshot)).then(committed => ({
+                shouldGo: committed && page >= snapshot.pages - 1, cancelled: !committed,
+            }))
         }
         if (this.atEnd) return Promise.resolve({ shouldGo: false, cancelled: false })
         const page = this.page + 1
@@ -1176,6 +1478,7 @@ export class Paginator extends HTMLElement {
         this.#locked = true
         try {
             const prev = dir === -1
+            this.#lastTurnDir = dir
             const epoch = this.#layoutEpoch
             const result = await (prev ? this.#scrollPrev(distance) : this.#scrollNext(distance))
             if (!result || result.cancelled) return false
@@ -1242,10 +1545,14 @@ export class Paginator extends HTMLElement {
     destroy() {
         this.#observer.unobserve(this)
         this.#cancelScrollAnimation()
+        this.#cancelPrepare()
+        this.#mutationObserver?.disconnect()
+        this.#mutationObserver = null
+        globalThis.visualViewport?.removeEventListener('resize', this.#viewportChanged)
+        this.#mediaQuery.removeEventListener('change', this.#mediaQueryListener)
         this.#view.destroy()
         this.#view = null
         this.sections[this.#index]?.unload?.()
-        this.#mediaQuery.removeEventListener('change', this.#mediaQueryListener)
     }
 }
 

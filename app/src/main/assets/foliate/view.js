@@ -222,6 +222,8 @@ export class View extends HTMLElement {
         this.hasAttribute('autohide-cursor'))
     isFixedLayout = false
     lastLocation
+    lastCfiMs = 0
+    lastCfiPrepared = false
     history = new History()
     constructor() {
         super()
@@ -263,6 +265,7 @@ export class View extends HTMLElement {
         this.renderer.addEventListener('relocate', e => this.#onRelocate(e.detail))
         this.renderer.addEventListener('create-overlayer', e =>
             e.detail.attach(this.#createOverlayer(e.detail)))
+        this.renderer.prepareCFI = (index, range) => this.getCFI(index, range)
         this.renderer.open(book)
         this.#root.append(this.renderer)
 
@@ -326,12 +329,15 @@ export class View extends HTMLElement {
     #emit(name, detail, cancelable) {
         return this.dispatchEvent(new CustomEvent(name, { detail, cancelable }))
     }
-    #onRelocate({ reason, range, index, fraction, size }) {
+    #onRelocate({ reason, range, index, fraction, size, cfi: prepared, cfiMs, page, pages }) {
         const progress = this.#sectionProgress?.getProgress(index, fraction, size) ?? {}
         const tocItem = this.#tocProgress?.getProgress(index, range)
         const pageItem = this.#pageProgress?.getProgress(index, range)
-        const cfi = this.getCFI(index, range)
-        this.lastLocation = { ...progress, tocItem, pageItem, cfi, range, reason }
+        const begin = performance.now()
+        const cfi = prepared ?? this.getCFI(index, range)
+        this.lastCfiMs = prepared ? (cfiMs ?? 0) : performance.now() - begin
+        this.lastCfiPrepared = !!prepared
+        this.lastLocation = { ...progress, tocItem, pageItem, cfi, range, reason, page, pages }
         if (reason === 'snap' || reason === 'page' || reason === 'scroll')
             this.history.replaceState(cfi)
         this.#emit('relocate', this.lastLocation)
