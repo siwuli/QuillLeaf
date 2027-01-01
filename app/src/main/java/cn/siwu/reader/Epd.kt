@@ -160,6 +160,13 @@ class ScreenPolicy(ctx: Context) {
     )
     private val hardware = adapter(profile, ctx)
     private val counter = PageRefresh()
+    internal val timings = TurnTimings()
+    var traceEnabled by mutableStateOf(false)
+        private set
+    fun trace(value: Boolean) {
+        timings.clear()
+        traceEnabled = value
+    }
 
     var capability by mutableStateOf(
         when {
@@ -234,12 +241,23 @@ class ScreenPolicy(ctx: Context) {
         return true
     }
 
-    fun completedTurn(view: View?, chapterChanged: Boolean, image: Boolean) {
-        if (view == null || !supported) return
+    internal fun completedTurn(view: View?, chapterChanged: Boolean, image: Boolean, sample: TurnSample? = null) {
+        if (view == null || !supported) {
+            sample?.refresh = if (!effectiveEink) "off" else "sys"
+            return
+        }
+        sample?.refresh = "pending"
         val force = (chapterChanged && chapter) || (image && picture)
         view.postOnAnimation {
             if (view.isAttachedToWindow && view.hasWindowFocus() && supported) {
-                counter.onCompleted(true, intervalEffective, force) { full(view) }
+                sample?.refresh = if (intervalEffective == 0) "sys" else "skip"
+                counter.onCompleted(true, intervalEffective, force) {
+                    val start = android.os.SystemClock.uptimeMillis()
+                    val ok = full(view)
+                    val cost = android.os.SystemClock.uptimeMillis() - start
+                    sample?.refresh = (if (ok) "call" else "fail") + cost
+                    ok
+                }
             }
         }
     }

@@ -87,7 +87,7 @@ const WEIGHTS = [400, 500, 600, 700]
 
 // A page counts only after the engine has actually settled on another page.
 // Blocked turns, boundary no-ops, selection locks and reflows never emit turned.
-const performTurn = async forward => {
+const performTurn = async (forward, trace) => {
     if (annotations.locked()) return false
     const version = navVersion
     const barrier = barrierVersion
@@ -106,12 +106,21 @@ const performTurn = async forward => {
     const wasScrolling = scrolling()
     signal(false)
     const from = lastSection
+    const begin = trace ? performance.now() : 0
+    if (trace) view.renderer.measureRange = true
     const result = forward ? await view.next() : await view.prev()
+    const placed = trace ? performance.now() : 0
+    if (trace) {
+        trace.recovery = Math.round(begin - trace.run)
+        trace.nav = Math.round(placed - begin)
+        trace.range = Math.round(view.renderer.rangeMs ?? 0)
+    }
     // A committed same-section static page has no asynchronous scroll to settle.
     // Keep one frame boundary between queued turns, two on all other paths.
     if (staticMode() && from === lastSection && !wasReflow && !reflow)
         await new Promise(resolve => requestAnimationFrame(resolve))
     else await afterLayout()
+    if (trace) trace.waitFrame = Math.round(performance.now() - placed)
     const after = lastCfi
     const changed = !wasScrolling && !scrolling() && !wasReflow && !reflow &&
         generation === currentGeneration && version === navVersion && barrier === barrierVersion &&
@@ -123,16 +132,32 @@ const performTurn = async forward => {
         // discarded by a layout anchor leaves the target available so the
         // restored page can be reconciled after that layout settles.
         invalidateStartupTarget()
-        send('turned', { changed: true, forward, cfi: after, chapterChanged: lastTurnChapter, picture: lastTurnPicture })
+        if (trace) trace.changed = true
+        send('turned', { changed: true, trace, forward, cfi: after, chapterChanged: lastTurnChapter, picture: lastTurnPicture })
         return true
     }
     moved = false
     moveStartCfi = ''
     return result
 }
-const turn = forward => {
+let touchSequence = 0
+const turn = (forward, keyId) => {
+    const trace = prefs.turnTrace ? { id: keyId || --touchSequence, static: staticMode() } : null
+    const queued = trace ? performance.now() : 0
+    if (trace) send('turnBegin', trace)
     const run = async () => {
-        try { return await performTurn(forward) } catch (e) { moved = false; moveStartCfi = ''; throw e }
+        if (trace) {
+            trace.run = performance.now()
+            trace.queue = Math.round(trace.run - queued)
+        }
+        try { return await performTurn(forward, trace) }
+        catch (e) { moved = false; moveStartCfi = ''; throw e }
+        finally {
+            if (trace) {
+                view.renderer.measureRange = false
+                if (!trace.changed) send('turnSkipped', trace)
+            }
+        }
     }
     turnChain = turnChain.then(run, run)
     return turnChain
@@ -508,7 +533,8 @@ async function command(type, arg) {
         pageKeys++
         try {
             for (const { doc } of view.renderer.getContents()) releaseLink(doc.activeElement)
-            await turn(arg)
+            if (typeof arg === "boolean") await turn(arg)
+            else await turn(arg.forward, arg.id)
         } finally { pageKeys-- }
     }
     if (type === 'jump') {

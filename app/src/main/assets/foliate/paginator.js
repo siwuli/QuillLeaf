@@ -1036,7 +1036,9 @@ export class Paginator extends HTMLElement {
             this.start - size, this.end - size, this.#getRectMapper())
     }
     #afterScroll(reason) {
+        const begin = this.measureRange ? performance.now() : 0
         const range = this.#getVisibleRange()
+        if (this.measureRange) this.rangeMs = performance.now() - begin
         this.#lastVisibleRange = range
         // don't set new anchor if relocation was to scroll to anchor
         if (reason !== 'selection' && reason !== 'navigation' && reason !== 'anchor')

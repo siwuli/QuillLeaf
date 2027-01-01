@@ -109,7 +109,7 @@ fun volumeFlipEffective(override: Int, recognizedEreader: Boolean, legacyKeys: B
 }
 
 class ReaderKeySession(
-    val onTurn: (Boolean) -> Unit,
+    val onTurn: (Boolean, Long, Long) -> Unit,
     val allowDpad: Boolean,
     val volumeEnabled: Boolean,
 )
@@ -140,7 +140,9 @@ class KeySettings(context: Context) {
     private fun root(): JSONObject = runCatching { JSONObject(prefs.getString("bindings", "{}") ?: "{}") }
         .getOrDefault(JSONObject())
     private fun deviceObject(): JSONObject = root().optJSONObject(deviceKey) ?: JSONObject()
+    private var cachedBindings: Map<KeyStroke, NavAction>? = null
     private fun saveDevice(obj: JSONObject) {
+        cachedBindings = null
         val all = root().put(deviceKey, obj)
         prefs.edit().putString("bindings", all.toString()).apply()
     }
@@ -153,10 +155,12 @@ class KeySettings(context: Context) {
 
     fun binding(slot: Int): KeyStroke? = strokeFromJson(deviceObject().optJSONObject(if (slot == 0) "up" else "down"))
     fun learned(): Map<KeyStroke, NavAction> {
+        cachedBindings?.let { return it }
         val obj = deviceObject()
         val out = linkedMapOf<KeyStroke, NavAction>()
         strokeFromJson(obj.optJSONObject("up"))?.let { out[it] = NavAction.PREV }
         strokeFromJson(obj.optJSONObject("down"))?.let { out[it] = NavAction.NEXT }
+        cachedBindings = out
         return out
     }
     fun bindingLabel(slot: Int): String = binding(slot)?.let {
@@ -183,6 +187,7 @@ class KeySettings(context: Context) {
     }
     fun stopCapture() { captureSlot = null }
     fun clearLearned() {
+        cachedBindings = null
         val all = root()
         all.remove(deviceKey)
         prefs.edit().putString("bindings", all.toString()).apply()
@@ -262,6 +267,22 @@ fun DeviceDiagnostics() {
         keys.lastCaptured?.let { appendLine("lastRaw=${strokeText(it)} accepted=${keys.lastCaptureAccepted}") }
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SettingsCard {
+            SwitchRow("本次翻页计时", policy.traceEnabled) { policy.trace(it) }
+            if (policy.traceEnabled) {
+                SettingDivider()
+                Text("只留最近 12 次，关闭即清空。无法测量实体屏显色时间。", fontSize = 13.sp)
+                val report = policy.timings.report()
+                if (report.lines().size > 4) {
+                    Text(report, fontSize = 12.sp, lineHeight = 17.sp)
+                    TextButton(onClick = {
+                        context.getSystemService(ClipboardManager::class.java)
+                            ?.setPrimaryClip(ClipData.newPlainText("QuillLeaf timings", report))
+                        Toast.makeText(context, "翻页计时已复制", Toast.LENGTH_SHORT).show()
+                    }) { Text("仅复制翻页计时") }
+                }
+            }
+        }
         SettingsCard {
             buildText.forEachIndexed { index, (name, value) ->
                 if (index > 0) SettingDivider()

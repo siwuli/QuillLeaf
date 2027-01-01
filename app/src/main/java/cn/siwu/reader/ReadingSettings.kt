@@ -284,7 +284,7 @@ fun ReadingSettingsFlow(
             SettingsCard {
                 SettingRow("实体按键", "翻页、反转、学习", onClick = { go("keys") })
                 SettingDivider()
-                SettingRow("设备诊断", "Build 信息与原始按键", onClick = { go("diagnostics") })
+                SettingRow("设备诊断", "翻页计时、设备与按键", onClick = { go("diagnostics") })
             }
         }
 

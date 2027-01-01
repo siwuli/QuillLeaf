@@ -79,6 +79,7 @@ class MainActivity:ComponentActivity() {
     }
 
     private fun handleHardwareKey(event:KeyEvent):Boolean {
+        val dispatched = android.os.SystemClock.uptimeMillis()
         val keys=keySettings
         val code=event.keyCode
         val press=PhysicalPress(event.deviceId,code,event.scanCode)
@@ -111,7 +112,7 @@ class MainActivity:ComponentActivity() {
         val action=routeKey(stroke,live.allowDpad,live.volumeEnabled,keys.enabled,keys.invert,keys.learned())
         if(!action.handled) return false
         pressedKeys.markDown(press)
-        action.forward?.let(live.onTurn)
+        action.forward?.let { live.onTurn(it, event.eventTime, dispatched) }
         return true
     }
     // One-shot, local-only parse in parallel with Activity/Compose initialization.

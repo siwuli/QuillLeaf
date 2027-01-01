@@ -126,6 +126,8 @@ class Messenger(
         if (raw.length > 2_000_000) return
         val message = runCatching { JSONObject(raw) }.getOrNull() ?: return
         val type = runCatching { message.getString("type") }.getOrNull() ?: return
+        if (type == "turnBegin" || type == "turnSkipped" || type == "turned")
+            message.put("receivedMs", android.os.SystemClock.uptimeMillis())
         // Accepted page turns enter the durable queue on this bridge thread,
         // before the UI post. A reader exit can therefore flush the latest
         // accepted position without racing a queued main-thread callback.
@@ -277,9 +279,9 @@ fun Reader(
     // Resolve only after settings migration. The portable config keeps its existing slot and id.
     val fastPages = screen.fastPages && !live.getBoolean("scroll")
     val scanPictures = screen.supported && screen.intervalEffective != 0 && screen.picture
-    val engineConfig = remember(live, fontStore, fastPages, scanPictures) {
+    val engineConfig = remember(live, fontStore, fastPages, scanPictures, screen.traceEnabled) {
         readerFontConfig(live, fontStore.resolve(live.str("fontId")))
-            .put("fastPages", fastPages).put("scanPictures", scanPictures)
+            .put("fastPages", fastPages).put("scanPictures", scanPictures).put("turnTrace", screen.traceEnabled)
     }
 
     fun command(type: String, arg: Any) {
@@ -372,6 +374,19 @@ fun Reader(
         update(settings(next))
     }
 
+    fun finishTrace(value: JSONObject?, changed: Boolean): TurnSample? {
+        if (!screen.traceEnabled || value == null) return null
+        val row = screen.timings.find(value.optInt("id")) ?: return null
+        row.changed = changed
+        row.finish = android.os.SystemClock.uptimeMillis()
+        row.queue = value.optInt("queue", -1)
+        row.recovery = value.optInt("recovery", -1)
+        row.nav = value.optInt("nav", -1)
+        row.range = value.optInt("range", -1)
+        row.waitFrame = value.optInt("waitFrame", -1)
+        if (changed) (view as? ReadingWebView)?.observeTurn(row)
+        return row
+    }
     fun handle(type: String, msg: JSONObject) {
         when (type) {
             "boot" -> {
@@ -403,8 +418,21 @@ fun Reader(
             "place" -> {
                 place = msg.getJSONObject("value")
             }
+            "turnBegin" -> if (screen.traceEnabled) {
+                val v = view as? ReadingWebView ?: return
+                val payload = msg.optJSONObject("value") ?: return
+                val id = payload.optInt("id")
+                val row = if (id < 0) screen.timings.touch(id, v.lastUp, v.lastDispatch)
+                    else screen.timings.find(id) ?: return
+                row.js = msg.optLong("receivedMs")
+                row.static = payload.optBoolean("static")
+            }
+            "turnSkipped" -> finishTrace(msg.optJSONObject("value"), false)
             "turned" -> msg.optJSONObject("value")?.let {
-                if (it.optBoolean("changed")) screen.completedTurn(view, it.optBoolean("chapterChanged"), it.optBoolean("picture"))
+                if (it.optBoolean("changed")) {
+                    val sample = finishTrace(it.optJSONObject("trace"), true)
+                    screen.completedTurn(view, it.optBoolean("chapterChanged"), it.optBoolean("picture"), sample)
+                }
             }
             "interaction" -> msg.optJSONObject("value")?.let {
                 if (interaction.accept(it) && it.str("phase")=="idle") (view as? ReadingWebView)?.finishSelection()
@@ -471,6 +499,9 @@ fun Reader(
         // Avoid blending the entire WebView with a duplicate paper surface.
         view?.setBackgroundColor(if (fastPages) paper.toArgb() else android.graphics.Color.TRANSPARENT)
     }
+    LaunchedEffect(view, screen.traceEnabled) {
+        (view as? ReadingWebView)?.tracing = screen.traceEnabled
+    }
     LaunchedEffect(engineConfig, loading) {
         if (!loading) command("config", engineConfig)
     }
@@ -481,7 +512,12 @@ fun Reader(
         }
         activity.readerKeySession = if (!loading && error.isEmpty() && panel == "" && !interaction.busy && removal == null)
             ReaderKeySession(
-                { forward -> command("turn", forward) },
+                { forward, input, dispatch ->
+                    if (screen.traceEnabled) {
+                        val sample = screen.timings.key(input, dispatch, android.os.SystemClock.uptimeMillis())
+                        command("turn", JSONObject().put("forward", forward).put("id", sample.id))
+                    } else command("turn", forward)
+                },
                 allowDpad = !live.getBoolean("scroll"),
                 volumeEnabled = keySettings.volumeEnabled(screen.recognizedEreader, live.getBoolean("keys")),
             ) else null

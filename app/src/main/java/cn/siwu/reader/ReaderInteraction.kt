@@ -61,6 +61,25 @@ internal fun identified(book: String, raw: JSONObject): JSONObject =
 // Keep Chromium's native selection handles and lifecycle. Only replace the
 // floating menu on this reader WebView, never the native note editor.
 internal class ReadingWebView(context: Context): WebView(context) {
+    var tracing = false
+    var lastUp = 0L
+    var lastDispatch = 0L
+    val drawSamples = mutableListOf<TurnSample>()
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+        if (tracing && event.actionMasked == android.view.MotionEvent.ACTION_UP) {
+            lastUp = event.eventTime
+            lastDispatch = android.os.SystemClock.uptimeMillis()
+        }
+        return super.dispatchTouchEvent(event)
+    }
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        super.onDraw(canvas)
+        if (drawSamples.isNotEmpty()) {
+            val now = android.os.SystemClock.uptimeMillis()
+            drawSamples.forEach { it.draw = now }
+            drawSamples.clear()
+        }
+    }
     private var selectionMode: ActionMode? = null
     var messenger: Messenger? = null
     fun finishSelection() {
