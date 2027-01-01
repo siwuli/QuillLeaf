@@ -516,17 +516,25 @@ def anchor_checks(page):
     assert page.evaluate("document.querySelector('foliate-view').renderer.page")==target_page
     print('startup target reconciled after delayed anchor relocation; passive place saves=0')
 
-    # Turns still work from the reconciled page and become normal user commits.
+    # The very first turn overlaps the displaced anchor in the same JS task.
+    # It must run once from the saved page, not from the transient first page.
+    start(page,location=location)
+    command(page,'panel',False)
     marker=message_count(page)
     before_saves=len(saved_places())
-    command(page,'turn',True)
+    page.evaluate("""async () => {
+        const r=document.querySelector('foliate-view').renderer
+        await r.scrollToAnchor(0)
+        r.render()
+        await reader('turn',true)
+    }""")
     until(page,f"document.querySelector('foliate-view').renderer.page === {target_page+1}",timeout=3000)
     page.wait_for_timeout(80)
     assert turned_count()==1, page.evaluate("msgs.slice(-5)")
     assert len(saved_places())==before_saves+1, saved_places()
     committed=last_place()
     assert committed['save'] and committed['cfi']==page.evaluate("document.querySelector('foliate-view').lastLocation?.cfi"), committed
-    print('turn after startup reconciliation committed exactly once')
+    print('turn overlapping startup reconciliation committed exactly once')
 
     # After user navigation invalidates the startup target, re-anchor/selection
     # relocations still update visible page/CFI/footer without saving or turning.

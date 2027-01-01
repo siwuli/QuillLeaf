@@ -87,9 +87,17 @@ const WEIGHTS = [400, 500, 600, 700]
 // Blocked turns, boundary no-ops, selection locks and reflows never emit turned.
 const performTurn = async forward => {
     if (annotations.locked()) return false
-    const before = lastCfi
     const version = navVersion
     const barrier = barrierVersion
+    // A late layout already displaced the restored page. Keep this turn in the
+    // normal FIFO until that specific recovery finishes. Never replay a turn.
+    const target = startupTarget
+    if (target?.recovery && startupTargetValid(target)) {
+        await target.recovery
+        if (!startupTargetValid(target) || version !== navVersion || barrier !== barrierVersion ||
+            annotations.locked() || reflow || navigationBusy || view.renderer.page !== target.page) return false
+    }
+    const before = lastCfi
     const epoch = layoutEpoch
     const currentGeneration = generation
     const wasReflow = !!reflow
@@ -133,27 +141,23 @@ function startupTargetValid(target) {
 }
 function scheduleStartupReconcile() {
     const target = startupTarget
-    if (!target || target.busy || target.attempts >= 2 || !startupTargetValid(target)) return
+    if (!target || target.recovery || target.attempts >= 2 || !startupTargetValid(target)) return
     if (view.renderer.page === target.page) return
     const token = ++startupToken
-    requestAnimationFrame(() => requestAnimationFrame(async () => {
-        if (token !== startupToken || !startupTargetValid(target)) return
-        if (target.busy || target.attempts >= 2 || view.renderer.page === target.page) return
-        target.busy = true
-        target.attempts++
-        try {
-            // Re-anchor the logical startup target once the delayed layout has
-            // stabilized; never force page numbers from stale geometry.
+    target.recovery = (async () => {
+        // Share one bounded recovery with turns that arrive before the next paint.
+        while (target.attempts < 2) {
+            await afterLayout()
+            if (token !== startupToken || !startupTargetValid(target) ||
+                view.renderer.page === target.page || annotations.locked()) return
+            target.attempts++
             await view.goTo(target.cfi)
             await afterLayout()
-        } catch (error) {
-            console.warn('SiwuStartup reconcile', error)
-        } finally {
-            target.busy = false
+            if (token !== startupToken || !startupTargetValid(target) ||
+                view.renderer.page === target.page) return
         }
-        if (!startupTargetValid(target)) return
-        if (view.renderer.page !== target.page) scheduleStartupReconcile()
-    }))
+    })().catch(error => console.warn('SiwuStartup reconcile', error))
+        .finally(() => { target.recovery = null })
 }
 function renderSignature(value) {
     return ['font', 'fontId', 'fontUrl', 'size', 'edge', 'topMargin', 'bottomMargin', 'space', 'height', 'bold', 'weight', 'vertical', 'scroll']
@@ -423,7 +427,7 @@ async function start({ config, location, bookmarks, session, measure }) {
     startupTarget = {
         generation, navVersion, epoch: layoutEpoch,
         cfi: lastCfi || (location.cfi?.startsWith('epubcfi(') ? location.cfi : ''),
-        page: view.renderer?.page ?? 0, attempts: 0, busy: false,
+        page: view.renderer?.page ?? 0, attempts: 0, recovery: null,
     }
     send('ready', true)
 }

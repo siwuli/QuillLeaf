@@ -370,13 +370,13 @@ fun Reader(
             "boot" -> {
                 startupMark("boot")
                 command(
-                "start",
-                JSONObject().put("measure",BuildConfig.DEBUG).put("session",interaction.session).put("config", engineConfig).put(
-                    "location", initial.json().apply {
-                        val anchor = db.obj("anchor:" + b.key)
-                        if (initial.cfi == anchor.str("cfi")) put("signature", anchor.str("signature")).put("page", anchor.str("page"))
-                    }
-                ).put("bookmarks", drawingData(marks))
+                    "start",
+                    JSONObject().put("measure",BuildConfig.DEBUG).put("session",interaction.session).put("config", engineConfig).put(
+                        "location", initial.json().apply {
+                            val anchor = db.obj("anchor:" + b.key)
+                            if (initial.cfi == anchor.str("cfi")) put("signature", anchor.str("signature")).put("page", anchor.str("page"))
+                        }
+                    ).put("bookmarks", drawingData(marks))
                 )
             }
             "measure" -> if (BuildConfig.DEBUG) {
