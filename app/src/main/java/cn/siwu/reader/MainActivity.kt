@@ -37,6 +37,7 @@ import android.os.Bundle
 import android.view.KeyEvent
 import android.view.Window
 import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.lazy.grid.*
@@ -113,9 +114,39 @@ class MainActivity:ComponentActivity() {
         action.forward?.let(live.onTurn)
         return true
     }
+    // One-shot, local-only parse in parallel with Activity/Compose initialization.
+    // A slow read must never replace a fresher shelf, another account or a refresh.
+    private data class Shelf(val store: Store, val version: Int, val books: List<Book>)
+    private var pendingShelf: java.util.concurrent.FutureTask<Shelf?>? = null
+
+    internal fun firstCatalog(db: Store): List<Book> {
+        val task = pendingShelf ?: return db.catalog()
+        pendingShelf = null
+        // Consume only completed work. Never wait for a pool thread on the UI thread.
+        val result = if (task.isDone) runCatching { task.get() }.getOrNull() else null
+        if (result != null && result.store === db && result.version == db.changes.value)
+            return result.books
+        return db.catalog()
+    }
+
     override fun onCreate(savedInstanceState:Bundle?) {
         startupMark("create")
         super.onCreate(savedInstanceState)
+        val prefs=getSharedPreferences("session",MODE_PRIVATE)
+        if (savedInstanceState == null) {
+            val app = applicationContext
+            val task = java.util.concurrent.FutureTask {
+                prefs.getString("active",null)?.let { id ->
+                    val store = Store.of(app,id)
+                    val version = store.changes.value
+                    val books = store.catalog()
+                    startupMark("parsed")
+                    Shelf(store, version, books)
+                }
+            }
+            pendingShelf = task
+            lifecycleScope.launch(Dispatchers.IO) { task.run() }
+        }
         enableEdgeToEdge()
         keySettings=KeySettings(applicationContext)
         val original=window.callback
@@ -124,7 +155,6 @@ class MainActivity:ComponentActivity() {
                 handleHardwareKey(event) || original.dispatchKeyEvent(event)
         }
         window.callback=callback
-        val prefs=getSharedPreferences("session",MODE_PRIVATE)
         startupMark("content")
         setContent {
             var id by remember { mutableStateOf(prefs.getString("active",null)) }
@@ -287,7 +317,7 @@ fun Exception.explain()=when(this) {
     val tick by db.changes.collectAsState()
     var books by remember {
         startupMark("catalog")
-        mutableStateOf(db.catalog()).also { startupMark("loaded") }
+        mutableStateOf(activity?.firstCatalog(db) ?: db.catalog()).also { startupMark("loaded") }
     }
     var section by rememberSaveable {mutableStateOf(0)}
     var tab by rememberSaveable {mutableStateOf(if(db.standalone) 1 else 0)}
