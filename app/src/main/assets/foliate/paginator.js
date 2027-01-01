@@ -896,6 +896,11 @@ export class Paginator extends HTMLElement {
         const [offset] = this.#scrollBounds
         if (this.#container[this.scrollProp] !== offset) this.#container[this.scrollProp] = offset
     }
+    // A trusted user scroll must not be swallowed by the suppression flag left
+    // by the last programmatic anchor. Reader owns the trusted-input gate.
+    beginUserScroll() {
+        if (this.scrolled) this.#justAnchored = false
+    }
     scrollBy(dx, dy) {
         const delta = this.#vertical ? dy : dx
         const element = this.#container

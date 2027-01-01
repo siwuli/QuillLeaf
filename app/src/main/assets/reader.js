@@ -23,7 +23,7 @@ document.body.append(view)
 let prefs, ready = false, moved = false, restoredPercent = null
 const annotations = annotationLayer(view,send,()=>prefs,()=>{ moved=false; moveStartCfi='' })
 let previousSection = null, lastSection = 0, chapters = []
-let stableCfi = "", committedCfi = "", generation = 0
+let stableCfi = "", committedCfi = "", committedSection = null, generation = 0
 // A navigation that is no longer the newest explicit intent becomes stale. Its
 // underlying engine call may still settle, but it must never publish progress.
 let navVersion = 0, barrierVersion = 0
@@ -39,9 +39,11 @@ const NAV_TURN_TIMEOUT = 1800
 const NAV_SEEK_TIMEOUT = 2600
 const NAV_RECOVER_TIMEOUT = 9000
 const nav = {
-    active: null, turns: [], pendingSeek: null, nextSeq: 0,
+    active: null, turns: [], pendingSeek: null, pendingScroll: null, nextSeq: 0,
     running: false, recovering: false, recovery: null, fatal: false, lastRecovery: '',
 }
+const SCROLL_SETTLE_MS = 360
+let scrollIntent = null, scrollClock = 0, watchedRenderer = null
 let traceClock = 0
 // Use a separate CSS family for each actual file. Replacing a single face under the
 // same name can leave a previous face visible while Android WebView reflows.
@@ -151,6 +153,7 @@ function navState() {
         active: nav.active ? { kind: nav.active.kind, id: nav.active.id ?? null, seek: nav.active.seekType ?? null } : null,
         queuedTurns: nav.turns.length,
         pendingSeek: nav.pendingSeek ? { kind: nav.pendingSeek.seekType, id: nav.pendingSeek.id ?? null } : null,
+        pendingScroll: nav.pendingScroll ? { kind: 'scroll' } : null,
         running: nav.running, recovering: nav.recovering, fatal: nav.fatal,
         committedCfi, lastCfi, lastSection, version: navVersion, barrier: barrierVersion,
         lastRecovery: nav.lastRecovery,
@@ -180,6 +183,7 @@ function dropQueuedTurns() {
 function staleActiveForExplicit(reason) {
     if (!nav.active) return
     nav.active.stale = true
+    if (nav.active.kind === 'seek') reportSeekResult(nav.active, false, 'superseded')
     cancelTurnAnimation()
 }
 function reportSeekResult(op, ok, reason, extra = {}) {
@@ -187,7 +191,108 @@ function reportSeekResult(op, ok, reason, extra = {}) {
     op.reported = true
     send('navResult', { id: op.id, ok, kind: op.seekType, reason: reason || '', ...extra })
 }
+function selectionActive() {
+    for (const { doc } of view.renderer?.getContents?.() ?? []) {
+        const sel = doc?.getSelection?.()
+        if (sel && !sel.isCollapsed && sel.toString().trim()) return true
+    }
+    return false
+}
+function canTrackUserScroll() {
+    return ready && scrolling() && !view.isFixedLayout && !annotations.locked() && !selectionActive()
+}
+function cancelPendingScroll() {
+    if (!nav.pendingScroll) return
+    nav.pendingScroll.stale = true
+    nav.pendingScroll = null
+}
+function cancelScrollTracking() {
+    if (scrollIntent) {
+        clearTimeout(scrollIntent.timer)
+        scrollIntent = null
+    }
+    cancelPendingScroll()
+}
+function scheduleScrollSettle(intent, delay = SCROLL_SETTLE_MS) {
+    if (!intent) return
+    clearTimeout(intent.timer)
+    intent.timer = setTimeout(() => {
+        if (intent !== scrollIntent) return
+        // A finger still resting on a free-scrolling document has not finished
+        // the gesture. Wheel input has no end event, so its quiet period ends it.
+        if (intent.kind === 'touch' && intent.active) return
+        if (intent.active) intent.active = false
+        settleScrollIntent(intent.token)
+    }, delay)
+}
+function beginScrollIntent(event, kind) {
+    if (event?.isTrusted !== true || !canTrackUserScroll()) return null
+    let intent = scrollIntent
+    if (!intent || !intent.active || intent.kind !== kind ||
+        intent.version !== navVersion || intent.generation !== generation || intent.epoch !== layoutEpoch) {
+        cancelScrollTracking()
+        intent = {
+            token: ++scrollClock, kind, version: navVersion, generation, epoch: layoutEpoch,
+            lastAt: performance.now(), active: true, seen: false, timer: 0,
+            startedCfi: committedCfi,
+        }
+        scrollIntent = intent
+    }
+    view.renderer.beginUserScroll?.()
+    intent.lastAt = performance.now()
+    scheduleScrollSettle(intent)
+    return intent
+}
+function endScrollIntent(kind) {
+    const intent = scrollIntent
+    if (!intent || intent.kind !== kind || !intent.active) return
+    intent.active = false
+    intent.lastAt = performance.now()
+    scheduleScrollSettle(intent)
+}
+function noteScrollRelocate() {
+    const intent = scrollIntent
+    if (!intent || !canTrackUserScroll() || intent.version !== navVersion ||
+        intent.generation !== generation || intent.epoch !== layoutEpoch) return
+    intent.seen = true
+    // The paginator reports a settled free scroll 250 ms after the last scroll
+    // event. Commit only that visible place, through the same coordinator.
+    if (intent.kind !== 'touch' || !intent.active) scheduleScrollSettle(intent, 80)
+}
+function settleScrollIntent(token) {
+    const intent = scrollIntent
+    if (!intent || intent.token !== token) return
+    if (intent.version !== navVersion || intent.generation !== generation || intent.epoch !== layoutEpoch) {
+        cancelScrollTracking()
+        return
+    }
+    if (!intent.seen || !canTrackUserScroll() || !visibleReal || !visiblePlace?.cfi ||
+        visiblePlace.cfi === committedCfi) return
+    cancelPendingScroll()
+    const op = {
+        kind: 'scroll', id: null, token, version: intent.version,
+        generation: intent.generation, epoch: intent.epoch, seq: ++nav.nextSeq,
+        stale: false, timedOut: false, reported: true,
+    }
+    settlePromise(op)
+    nav.pendingScroll = op
+    pumpNav()
+}
+function onRendererScroll() {
+    const intent = scrollIntent
+    if (!intent || !canTrackUserScroll() || intent.version !== navVersion ||
+        intent.generation !== generation || intent.epoch !== layoutEpoch) return
+    intent.lastAt = performance.now()
+    scheduleScrollSettle(intent)
+}
+function watchRendererScroll() {
+    const renderer = view.renderer
+    if (!renderer || renderer === watchedRenderer) return
+    watchedRenderer = renderer
+    renderer.addEventListener('scroll', onRendererScroll, { passive: true })
+}
 function enqueueTurn(forward, keyId) {
+    cancelScrollTracking()
     const trace = prefs.turnTrace ? { id: keyId || --traceClock, static: staticMode() } : null
     const op = {
         kind: 'turn', forward, trace, seq: ++nav.nextSeq, stale: false, timedOut: false,
@@ -209,6 +314,7 @@ function enqueueTurn(forward, keyId) {
     return op.promise
 }
 function requestNavigation(seekType, arg, id) {
+    cancelScrollTracking()
     const op = {
         kind: 'seek', seekType, arg, id: id == null ? null : Number(id),
         seq: ++nav.nextSeq, stale: false, timedOut: false, reported: false,
@@ -263,6 +369,9 @@ async function pumpNav() {
             if (nav.pendingSeek) {
                 op = nav.pendingSeek
                 nav.pendingSeek = null
+            } else if (nav.pendingScroll) {
+                op = nav.pendingScroll
+                nav.pendingScroll = null
             } else if (nav.turns.length) {
                 if (nav.pendingSeek) continue
                 op = nav.turns.shift()
@@ -274,40 +383,39 @@ async function pumpNav() {
                     traceSkipped(op)
                     op.resolve(false)
                 } else {
-                    if (!op.reported) reportSeekResult(op, false, 'superseded')
+                    if (op.kind === 'seek' && !op.reported) reportSeekResult(op, false, 'superseded')
                     op.resolve(false)
                 }
                 continue
             }
             let result = false, failure = null, timedOut = false
             const timeout = op.kind === 'turn' ? NAV_TURN_TIMEOUT : NAV_SEEK_TIMEOUT
-            const work = Promise.resolve()
-                .then(() => op.kind === 'turn' ? runTurn(op) : runSeek(op))
-                .then(value => ({ value }), error => ({ error }))
-            const settled = await Promise.race([
-                work,
-                new Promise(resolve => setTimeout(() => resolve({ timeout: true }), timeout)),
-            ])
-            if (settled.timeout) {
-                timedOut = true
+            const work = Promise.resolve().then(() =>
+                op.kind === 'turn' ? runTurn(op) : op.kind === 'scroll' ? runScroll(op) : runSeek(op))
+            try {
+                result = !!(await withTimeout(work, timeout, 'navigation'))
+            } catch (error) {
+                failure = error
+                timedOut = error?.message === 'navigation timeout'
+            }
+            if (timedOut) {
                 op.timedOut = true
                 op.stale = true
-                failure = new Error('navigation timeout')
-            } else if (settled.error) {
-                failure = settled.error
-            } else {
-                result = !!settled.value
             }
             nav.active = null
-            if (failure) {
+            if (failure && op.kind !== 'scroll') {
                 await recoverReader((op.kind === 'turn' ? 'turn' : 'seek') + ':' + (timedOut ? 'timeout' : 'error'), op)
             }
             if (op.kind === 'turn') {
                 if (!result) traceSkipped(op)
                 op.resolve(!!result)
+            } else if (op.kind === 'scroll') {
+                op.resolve(!!result)
             } else {
-                if (!result && !op.stale) {
-                    reportSeekResult(op, false, failure ? (timedOut ? 'timeout' : 'error') : 'failed')
+                if (!result && !op.reported) {
+                    const reason = nav.fatal ? 'fatal' :
+                        failure ? (timedOut ? 'timeout' : 'error') : op.stale ? 'superseded' : 'failed'
+                    reportSeekResult(op, false, reason)
                 }
                 op.resolve(!!result)
             }
@@ -375,10 +483,42 @@ function commitPosition(meta = {}) {
     const extra = { staticPage: staticMode() }
     if (meta.traceId != null) extra.traceId = meta.traceId
     committedCfi = place.cfi
+    committedSection = visiblePlace.section ?? null
     stableCfi = place.cfi
     lastSave = place.cfi
     send('place', place, extra)
     return true
+}
+async function restoreCommittedPosition(reason) {
+    const anchor = committedCfi
+    if (!anchor) return false
+    if (lastCfi === anchor && visiblePlace?.cfi === anchor) return true
+    try {
+        const restored = await withTimeout(view.goTo(anchor), NAV_SEEK_TIMEOUT, 'rollback')
+        await afterLayout()
+        if (!restored || !ready || !visibleReal || !visiblePlace?.cfi || visiblePlace.cfi !== anchor)
+            return await recoverReader(reason, null)
+        lastCfi = anchor
+        stableCfi = anchor
+        return true
+    } catch (error) {
+        console.warn('SiwuRollback', error)
+        return await recoverReader(reason, null)
+    }
+}
+function runScroll(op) {
+    if (!opLive(op) || !ready || !canTrackUserScroll()) return false
+    if (op.version !== navVersion || op.generation !== generation || op.epoch !== layoutEpoch) return false
+    const intent = scrollIntent
+    if (!intent || intent.token !== op.token || !intent.seen ||
+        (intent.kind === 'touch' && intent.active)) return false
+    if (!visibleReal || !visiblePlace?.cfi || visiblePlace.cfi === committedCfi) return false
+    // Free scrolling is progress, never a paginated turn: no `turned` event,
+    // no E Ink completed-turn counter and no refresh scheduling.
+    return commitPosition({
+        navKind: 'scroll',
+        chapterChanged: committedSection != null && visiblePlace.section !== committedSection,
+    })
 }
 async function runTurn(op) {
     const trace = op.trace
@@ -440,7 +580,18 @@ async function runTurn(op) {
         const valid = opLive(op) && ready && generation === currentGeneration &&
             version === navVersion && barrier === barrierVersion && epoch === layoutEpoch &&
             !reflow && !annotations.locked() && visibleReal && !!visiblePlace && !!after
-        if (!valid) return false
+        if (!valid) {
+            // A panel, selection or newer explicit intent can invalidate a turn
+            // after the engine has already moved. Never leave that uncommitted
+            // page on screen. Layout/recovery owners restore their own anchor.
+            const stableLayout = generation === currentGeneration && epoch === layoutEpoch && !reflow
+            const displaced = !!lastCfi && lastCfi !== committedCfi && visiblePlace?.cfi !== committedCfi
+            if (stableLayout && displaced && (op.stale || version !== navVersion ||
+                barrier !== barrierVersion || annotations.locked() || !visibleReal)) {
+                await restoreCommittedPosition('turn:stale')
+            }
+            return false
+        }
         if (wasScrolling || wasReflow || scrolling()) {
             // Scroll/page-key movement is progress, but it is not a paginated
             // page turn and must not increment completed-turn E Ink counters.
@@ -473,6 +624,7 @@ async function runTurn(op) {
 }
 async function runSeek(op) {
     if (!opLive(op) || !ready) return false
+    const seekGeneration = generation
     // Config/resize reflow may have been scheduled just before this seek.
     // Explicit navigation wins it, so cancel it and invalidate its waiters.
     cancelReflow()
@@ -502,17 +654,23 @@ async function runSeek(op) {
     if (!opLive(op)) return false
     let returned
     try { returned = await view.goTo(target) } catch (error) { throw error }
-    if (!returned) return false
+    if (generation !== seekGeneration) return false
+    const rollback = async () => {
+        await restoreCommittedPosition('seek:rollback')
+        return false
+    }
+    if (!returned) return rollback()
     await afterLayout()
-    if (!opLive(op) || !ready) return false
-    if (!visibleReal || !visiblePlace || !lastCfi || visiblePlace.section !== expectedSection) return false
-    if (annotations.locked()) return false
-    if (!opLive(op)) return false
+    if (generation !== seekGeneration) return false
+    if (!opLive(op) || !ready) return rollback()
+    if (!visibleReal || !visiblePlace || !lastCfi || visiblePlace.section !== expectedSection) return rollback()
+    if (annotations.locked()) return rollback()
+    if (!opLive(op)) return rollback()
     invalidateStartupTarget()
     const picture = visiblePicture()
     if (!commitPosition({
         navKind: op.seekType, navId: op.id, chapterChanged: visiblePlace.section !== beforeSection, picture,
-    })) return false
+    })) return rollback()
     reportSeekResult(op, true, '', {
         cfi: lastCfi, page: visiblePlace.page, percentage: visiblePlace.percentage,
         section: visiblePlace.section,
@@ -521,6 +679,7 @@ async function runSeek(op) {
 }
 async function recoverReader(reason, failedOp) {
     if (nav.recovery) return nav.recovery
+    cancelScrollTracking()
     nav.recovering = true
     nav.recovery = (async () => {
         send('recovering', { reason, kind: failedOp?.kind || '', seekType: failedOp?.seekType || '' })
@@ -539,6 +698,7 @@ async function recoverReader(reason, failedOp) {
             view.close()
             if (!bookSource) throw new Error('missing book source')
             await withTimeout(view.open(bookSource), 6500, 'reopen')
+            watchRendererScroll()
             buildChapters()
             send('toc', toc(view.book.toc))
             sendChapters()
@@ -558,6 +718,7 @@ async function recoverReader(reason, failedOp) {
             stableCfi = lastCfi || anchor
             lastSave = stableCfi
             if (!committedCfi) committedCfi = stableCfi
+            committedSection = visiblePlace?.section ?? committedSection
             moved = false
             moveStartCfi = ''
             ready = true
@@ -766,17 +927,32 @@ function gestures(doc, index) {
         }
     }, true)
     let start = null, swiped = false, tracking = false
+    let scrollTouch = null
     const tracked = () => tracking && !!start && !annotations.locked() && !scrolling() && !view.isFixedLayout
     const finishTrack = () => { tracking = false; start = null; swiped = false }
 
     doc.addEventListener('touchstart', e => {
         const touch = e.changedTouches[0]
         finishTrack()
+        scrollTouch = null
+        if (touch && e.touches.length === 1 && e.isTrusted === true && canTrackUserScroll())
+            scrollTouch = { x: touch.screenX, y: touch.screenY }
         if (!touch || e.touches.length !== 1 || annotations.locked() || scrolling() || view.isFixedLayout) return
         start = touch
         tracking = true
     }, { capture: true, passive: true })
     doc.addEventListener('touchmove', e => {
+        if (scrollTouch && scrolling() && e.isTrusted === true) {
+            if (e.touches.length !== 1) {
+                scrollTouch = null
+                endScrollIntent('touch')
+            } else {
+                const touch = e.touches[0]
+                if (Math.abs(touch.screenX - scrollTouch.x) > 9 ||
+                    Math.abs(touch.screenY - scrollTouch.y) > 9)
+                    beginScrollIntent(e, 'touch')
+            }
+        }
         if (!tracked()) return
         if (e.touches.length !== 1) { finishTrack(); return }
         const touch = e.touches[0]
@@ -792,6 +968,10 @@ function gestures(doc, index) {
         if (swiped) e.preventDefault()
     }, { capture: true, passive: false })
     doc.addEventListener('touchend', e => {
+        if (scrollTouch) {
+            scrollTouch = null
+            endScrollIntent('touch')
+        }
         if (!tracking) return
         const began = start, moved = swiped
         const touch = e.changedTouches[0]
@@ -809,7 +989,16 @@ function gestures(doc, index) {
             turn(forward)
         }
     }, { capture: true, passive: false })
-    doc.addEventListener('touchcancel', () => finishTrack(), true)
+    doc.addEventListener('touchcancel', () => {
+        if (scrollTouch) {
+            scrollTouch = null
+            endScrollIntent('touch')
+        }
+        finishTrack()
+    }, true)
+    doc.addEventListener('wheel', e => {
+        if (e.isTrusted === true && canTrackUserScroll()) beginScrollIntent(e, 'wheel')
+    }, { capture: true, passive: true })
     doc.addEventListener('click', e => {
         if (performance.now() < suppressClickUntil) {
             e.preventDefault()
@@ -828,6 +1017,9 @@ let suppressClickUntil = 0
 view.addEventListener('click', e => {
     if (ready && performance.now() >= suppressClickUntil) tap(e.clientX / innerWidth, e.clientY / innerHeight)
 })
+view.addEventListener('wheel', e => {
+    if (e.isTrusted === true && canTrackUserScroll()) beginScrollIntent(e, 'wheel')
+}, { capture: true, passive: true })
 view.addEventListener('load', e => {
     applyTextFace(e.detail.doc, selectedFamily())
     annotations.attach(e.detail.doc, e.detail.index)
@@ -886,6 +1078,7 @@ view.addEventListener('relocate', ({ detail: d }) => {
         picture: false, hasPrev, hasNext,
     }
     send('place', visiblePlace, { staticPage: staticMode(), traceId: activeTurnTrace })
+    if (d.reason === 'scroll') noteScrollRelocate()
     if (passive) {
         if (ready) scheduleStartupReconcile()
     }
@@ -899,6 +1092,7 @@ async function start({ config, location, bookmarks, session, measure }) {
     if (measure) send('measure', 1)
     bookSource = new File([blob], 'book.epub', { type: 'application/epub+zip' })
     await view.open(bookSource)
+    watchRendererScroll()
 
     if (measure) send('measure', 2)
     send('toc', toc(view.book.toc))
@@ -931,6 +1125,7 @@ async function start({ config, location, bookmarks, session, measure }) {
     // The opening target, not a transient short-viewport page, is the
     // confirmed position that recovery must preserve.
     committedCfi = startupTarget?.cfi || lastCfi || ''
+    committedSection = visiblePlace?.section ?? lastSection ?? null
     ready = true
     send('ready', true)
 }
@@ -965,6 +1160,7 @@ function cancelReflow() {
     reflow = null
 }
 function scheduleReflow(anchor, resize = false) {
+    cancelScrollTracking()
     const opening = resize && !annotations.locked()
         ? reflow?.opening ?? (startupTarget && startupTargetValid(startupTarget)
             ? startupTarget.location : null) : null
@@ -1065,6 +1261,7 @@ async function command(type, arg) {
     }
     if (type === 'marks') return annotations.update(arg)
     if (type === 'clearSelection') {
+        cancelScrollTracking()
         barrierVersion++
         if (nav.active?.kind === 'turn') {
             nav.active.stale = true
@@ -1073,6 +1270,7 @@ async function command(type, arg) {
         return annotations.clear()
     }
     if (type === 'panel') {
+        cancelScrollTracking()
         barrierVersion++
         if (arg) {
             dropQueuedTurns()
