@@ -66,6 +66,8 @@ function selectedFamily() {
     return [...fonts.map(url => "'" + faceName(url) + "'"), base].filter(Boolean).join(', ')
 }
 const scrolling = () => prefs.scroll
+const staticMode = () => !!prefs.fastPages && !scrolling() && !view.isFixedLayout &&
+    CSS.supports('overflow', 'clip')
 const signal = (invalidate = true) => {
     if (!ready) return
     cancelReflow()
@@ -103,8 +105,13 @@ const performTurn = async forward => {
     const wasReflow = !!reflow
     const wasScrolling = scrolling()
     signal(false)
+    const from = lastSection
     const result = forward ? await view.next() : await view.prev()
-    await afterLayout()
+    // A committed same-section static page has no asynchronous scroll to settle.
+    // Keep one frame boundary between queued turns, two on all other paths.
+    if (staticMode() && from === lastSection && !wasReflow && !reflow)
+        await new Promise(resolve => requestAnimationFrame(resolve))
+    else await afterLayout()
     const after = lastCfi
     const changed = !wasScrolling && !scrolling() && !wasReflow && !reflow &&
         generation === currentGeneration && version === navVersion && barrier === barrierVersion &&
@@ -172,7 +179,7 @@ function paint() {
     const { ink, tone, size, height, space, bold, vertical } = prefs
     const eink = !!prefs.eink
     const turnAnim = Number(prefs.turnAnim)
-    const turnDuration = eink ? 0 : turnAnim === 2 ? 240 : turnAnim === 1 ? 140 : 0
+    const turnDuration = eink || staticMode() ? 0 : turnAnim === 2 ? 240 : turnAnim === 1 ? 140 : 0
     const edge = Math.min(prefs.edge, innerWidth / 4)
     const [paper, text] = ink ? ['#fff', '#000'] : (PAPER[tone] || PAPER[0])
     const fontUrl = prefs.fontUrl || ''
@@ -186,6 +193,7 @@ function paint() {
     // the real WebView viewport instead of freezing that first innerHeight.
     view.style.cssText = 'display:block;position:fixed;inset:0;width:100%;height:100%'
     r.style.cssText = 'display:block;width:100%;height:100%'
+    r.toggleAttribute('static-pages', staticMode())
     r.toggleAttribute('animated', turnDuration > 0)
     r.setAttribute('turn-duration', String(turnDuration))
     r.setAttribute('flow', scrolling() ? 'scrolled' : 'paginated')
@@ -200,6 +208,7 @@ function paint() {
     ).join('\n')
     r.setStyles?.(`
         ${fontRule}
+        ${staticMode() ? 'html,body { touch-action: manipulation; scroll-behavior:auto!important; }' : ''}
         :root,body { background:${paper}!important; color:${text}!important; font-size:${size}px!important;
             ${vertical ? 'writing-mode:vertical-rl!important;' : ''} }
         ${family ? ':root body, :root body :is(' + textNodes + ') {font-family:' + family + '!important;}' : ''}
@@ -309,10 +318,10 @@ function gestures(doc, index) {
             swiped = true
             signal()
         }
-        if (prefs.eink && !scrolling()) { e.stopImmediatePropagation(); if (swiped) e.preventDefault() }
+        if ((prefs.eink || staticMode()) && !scrolling()) { e.stopImmediatePropagation(); if (swiped) e.preventDefault() }
     }, { capture: true, passive: false })
     doc.addEventListener('touchend', e => {
-        if (!prefs.eink || scrolling()) return
+        if ((!prefs.eink && !staticMode()) || scrolling()) return
         e.stopImmediatePropagation()
         if (!start || !swiped) return
         const dx = e.changedTouches[0].screenX - start.screenX
@@ -372,7 +381,7 @@ view.addEventListener('relocate', ({ detail: d }) => {
     const hasNext = chapterIndex >= 0 && chapterIndex < chapters.length - 1
     const chapterChanged = previousSection != null && section !== previousSection
     previousSection = section
-    const picture = save && prefs.eink && view.renderer.getContents().some(({ doc }) => {
+    const picture = save && prefs.eink && prefs.scanPictures !== false && view.renderer.getContents().some(({ doc }) => {
         const frame = doc.defaultView.frameElement.getBoundingClientRect()
         return [...doc.images].some(img => {
             const rect = img.getBoundingClientRect()
@@ -475,7 +484,7 @@ async function command(type, arg) {
     if (type === 'start') return start(arg)
     if (!ready) return
     if (type === 'config') {
-        const needsReflow = renderSignature(prefs) !== renderSignature(arg)
+        const needsReflow = prefs.fastPages !== arg.fastPages || renderSignature(prefs) !== renderSignature(arg)
         const needsPaint = needsReflow || prefs.tone !== arg.tone || prefs.ink !== arg.ink ||
             prefs.eink !== arg.eink || prefs.turnAnim !== arg.turnAnim
         if (!needsPaint) {

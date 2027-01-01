@@ -19,6 +19,11 @@ import androidx.compose.ui.unit.*
 import java.lang.reflect.Modifier as ReflectModifier
 
 enum class InkMode(val label: String) { AUTO("自动"), ON("手动"), OFF("关闭") }
+enum class PageMode(val label: String) { AUTO("自动"), STATIC("静态"), NORMAL("标准") }
+
+fun useStaticPages(mode: PageMode, profile: DeviceProfile) =
+    mode == PageMode.STATIC || (mode == PageMode.AUTO && profile == IFLYTEK_R3_PROFILE)
+
 enum class Capability { SYSTEM, BOOX, IFLYTEK_R3 }
 
 /** Values are immutable facts; a failed runtime call downgrades availability, not identity. */
@@ -172,6 +177,13 @@ class ScreenPolicy(ctx: Context) {
     /** Independent color axis: false keeps user paper/colors/images/highlights untouched. */
     var monochrome by mutableStateOf(defaultMonochrome(prefs.getBoolean("monochrome", false)))
         private set
+    var pageMode by mutableStateOf(PageMode.entries.getOrElse(prefs.getInt("pageMode", 0)) { PageMode.AUTO })
+        private set
+    val fastPages get() = useStaticPages(pageMode, profile)
+    fun choosePages(value: PageMode) {
+        pageMode = value
+        prefs.edit().putInt("pageMode", value.ordinal).apply()
+    }
     var interval by mutableIntStateOf(prefs.getInt("interval", 10))
         private set
     var chapter by mutableStateOf(prefs.getBoolean("chapter", false))
@@ -266,6 +278,10 @@ fun DeviceControls() {
         SettingDivider()
         ChoiceSettingRow("墨水屏优化", InkMode.entries.map { it.label }, policy.mode.ordinal) {
             policy.set(m = InkMode.entries[it])
+        }
+        SettingDivider()
+        ChoiceSettingRow("分页渲染", PageMode.entries.map { it.label }, policy.pageMode.ordinal) {
+            policy.choosePages(PageMode.entries[it])
         }
         SettingDivider()
         SwitchRow("单色显示（可选）", policy.monochrome) { policy.set(mono = it) }

@@ -34,6 +34,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -236,7 +237,9 @@ fun Reader(
     var advancedStart by rememberSaveable { mutableStateOf("root") }
     var removal by remember { mutableStateOf<JSONObject?>(null) }
     val live = config
-    var place by remember { mutableStateOf(initial.json()) }
+    val currentPlace = remember { mutableStateOf(initial.json()) }
+    var place by currentPlace
+    val chapterTitle = remember { derivedStateOf { currentPlace.value.str("name") } }
     var toc by remember { mutableStateOf(JSONArray()) }
     var results by remember { mutableStateOf(JSONArray()) }
     var marks by remember { mutableStateOf(db.activeAnnotations(b.key)) }
@@ -257,6 +260,7 @@ fun Reader(
     var drag by remember { mutableStateOf<Float?>(null) }
     var dayTone by rememberSaveable { mutableStateOf(if (config.getInt("tone") !in listOf(2, 4)) config.getInt("tone") else 0) }
     val tone = live.getInt("tone")
+    val paper = if (ink) Color.White else readingPaper(tone)
     val darkTone = tone == 2 || tone == 4
     val showStatus = live.getBoolean("statusBar")
     val showNav = live.getBoolean("navBar")
@@ -271,8 +275,11 @@ fun Reader(
     LaunchedEffect(tone) { if (tone !in listOf(2, 4)) dayTone = tone }
 
     // Resolve only after settings migration. The portable config keeps its existing slot and id.
-    val engineConfig = remember(live, fontStore) {
+    val fastPages = screen.fastPages && !live.getBoolean("scroll")
+    val scanPictures = screen.supported && screen.intervalEffective != 0 && screen.picture
+    val engineConfig = remember(live, fontStore, fastPages, scanPictures) {
         readerFontConfig(live, fontStore.resolve(live.str("fontId")))
+            .put("fastPages", fastPages).put("scanPictures", scanPictures)
     }
 
     fun command(type: String, arg: Any) {
@@ -460,6 +467,10 @@ fun Reader(
             }
         }
     }
+    LaunchedEffect(view, fastPages, paper) {
+        // Avoid blending the entire WebView with a duplicate paper surface.
+        view?.setBackgroundColor(if (fastPages) paper.toArgb() else android.graphics.Color.TRANSPARENT)
+    }
     LaunchedEffect(engineConfig, loading) {
         if (!loading) command("config", engineConfig)
     }
@@ -502,7 +513,6 @@ fun Reader(
         }
     }
 
-    val paper = if (ink) Color.White else readingPaper(tone)
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
     val windowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
@@ -563,7 +573,7 @@ fun Reader(
                     contentAlignment = Alignment.CenterStart
                 ) {
                     if (immersive) Text(
-                        place.str("name").ifBlank { b.title }, Modifier.fillMaxWidth(),
+                        chapterTitle.value.ifBlank { b.title }, Modifier.fillMaxWidth(),
                         fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         color = infoColor
                     )
@@ -593,11 +603,8 @@ fun Reader(
                     contentAlignment = Alignment.CenterStart
                 ) {
                     if (immersive) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        if (showPageInfo) Text(
-                            readerPageLabel(place.str("page"), place.optDouble("percentage", 0.0)),
-                            Modifier.weight(1f), fontSize = 11.sp, lineHeight = 14.sp,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, color = infoColor
-                        ) else Spacer(Modifier.weight(1f))
+                        if (showPageInfo) PageStatus(currentPlace, infoColor, Modifier.weight(1f))
+                        else Spacer(Modifier.weight(1f))
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -935,6 +942,15 @@ private fun batteryInfo(intent: Intent?): BatteryInfo {
         batteryPercent(level, scale),
         status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
     )
+}
+
+@Composable
+private fun PageStatus(position: State<JSONObject>, color: Color, modifier: Modifier) {
+    // Read progress inside this restart scope, not around the WebView and panels.
+    val place = position.value
+    Text(readerPageLabel(place.str("page"), place.optDouble("percentage", 0.0)),
+        modifier, fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1,
+        overflow = TextOverflow.Ellipsis, color = color)
 }
 
 @Composable

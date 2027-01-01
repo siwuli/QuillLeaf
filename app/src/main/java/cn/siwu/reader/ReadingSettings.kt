@@ -237,10 +237,10 @@ fun ReadingSettingsFlow(
                 ) { if (it == 1) change("scroll", true) else change("scroll", false) }
                 SettingDivider()
                 ChoiceSettingRow(
-                    if (eink) "翻页动画（墨水屏即时）" else "翻页动画",
+                    if (screen.fastPages && !scroll) "翻页动画（静态分页）" else if (eink) "翻页动画（墨水屏即时）" else "翻页动画",
                     listOf("即时", "轻滑", "平滑"),
-                    if (eink) 0 else config.optInt("turnAnim", 0),
-                    enabled = !eink
+                    if (eink || screen.fastPages && !scroll) 0 else config.optInt("turnAnim", 0),
+                    enabled = !eink && (!screen.fastPages || scroll)
                 ) { change("turnAnim", it) }
                 SettingDivider()
                 SwitchRow("顶部章节", topBar) { change("topBar", it) }

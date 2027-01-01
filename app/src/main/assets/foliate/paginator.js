@@ -492,6 +492,13 @@ export class Paginator extends HTMLElement {
             grid-row: 2;
             overflow: hidden;
         }
+        /* Static pages keep the iframe and its overlayer in one clipped viewport.
+           There is no smooth scroll, transition or intermediate frame. */
+        :host([static-pages]:not([flow="scrolled"])) #container {
+            min-width: 0;
+            min-height: 0;
+            overflow: clip;
+        }
         :host([flow="scrolled"]) #container {
             grid-column: 1 / -1;
             grid-row: 1 / -1;
@@ -783,8 +790,12 @@ export class Paginator extends HTMLElement {
     get viewSize() {
         return this.#view.element.getBoundingClientRect()[this.sideProp]
     }
+    #columnOffset = null
+    get staticPages() {
+        return !this.scrolled && this.hasAttribute('static-pages')
+    }
     get start() {
-        return Math.abs(this.#container[this.scrollProp])
+        return Math.abs(this.staticPages ? this.#columnOffset ?? 0 : this.#container[this.scrollProp])
     }
     get end() {
         return this.start + this.size
@@ -799,7 +810,7 @@ export class Paginator extends HTMLElement {
     // the bridge, bypassing Foliate navigation entirely. Undo just that raw
     // scroll, relative to the last committed bounds. No relocate or synthetic turn.
     restorePageAfterLinkFocus() {
-        if (this.scrolled || this.#locked || this.#animation || this.#touchScrolled ||
+        if (this.staticPages || this.scrolled || this.#locked || this.#animation || this.#touchScrolled ||
             !this.#scrollBounds || globalThis.visualViewport?.scale > 1) return
         const [offset] = this.#scrollBounds
         if (this.#container[this.scrollProp] !== offset) this.#container[this.scrollProp] = offset
@@ -928,6 +939,27 @@ export class Paginator extends HTMLElement {
         const element = this.#container
         const { scrollProp, size } = this
         this.#cancelScrollAnimation()
+        if (this.staticPages && this.#view) {
+            // Move the positioned wrapper itself. Unlike scrollLeft/scrollTop this
+            // cannot launch an asynchronous WebView scroll. No GPU layer hints.
+            const edge = this.#vertical ? 'top' : 'left'
+            const limit = Math.max(0, this.viewSize - size)
+            const actual = (this.#rtl ? -1 : 1) * Math.min(limit, Math.abs(offset))
+            const style = this.#view.element.style
+            this.#columnOffset = actual
+            style[edge === 'left' ? 'top' : 'left'] = ''
+            style[edge] = (-actual) + 'px'
+            this.#scrollBounds = [actual, this.atStart ? 0 : size, this.atEnd ? 0 : size]
+            this.#afterScroll(reason)
+            return true
+        }
+        if (this.#columnOffset !== null) {
+            this.#columnOffset = null
+            if (this.#view) {
+                this.#view.element.style.left = ''
+                this.#view.element.style.top = ''
+            }
+        }
         if (element[scrollProp] === offset) {
             this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
             this.#afterScroll(reason)
