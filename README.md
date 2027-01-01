@@ -10,6 +10,7 @@ QuillLeaf 是一款面向 Android 的简体中文 EPUB 阅读器。应用展示�
 - **Grimmory 书库**：连接用户自己部署的 Grimmory 3.7.0，浏览系列、作者、书架、分类和标签，按需下载封面与 EPUB。该版本是当前对接目标；未对其他服务器版本或分支作兼容性承诺。
 - **离线书库**：仅下载主文件为 EPUB 的卷，每批最多 10 卷；下载可暂停、失败可重试，已完成的卷在「离线」中单独列出。
 - **阅读与批注**：支持分页与滚动、竖排、Ruby、脚注、目录、书签、搜索、进度和多套排版设置；支持选区复制、高亮、划线、笔记、取消，以及已有标记的样式、颜色、笔记、移除和撤销。
+- **响应与启动**：翻页默认立即提交，手机可选短时 transform 动画，墨水屏模式始终即时；阅读进度进入按书后台队列并在退出时刷盘，失败可重试；本地缓存书架解析与 Compose 启动重叠，WorkManager 在首次使用时初始化。
 - **可选 WebDAV 同步**：仅在你填写一个已存在的 HTTPS 目录和应用密码后启用；默认只同步排版设置，位置、书签和摘录另需显式选择。
 - **墨水屏与实体键**：墨水屏优化默认保留纸色、文字、插图与高亮颜色；需要纯黑白时单独开启「单色显示」。实体键支持翻页、方向反转、学习与清除；只有精确匹配的已知设备才尝试专用接口，详见下文限制。
 
@@ -41,6 +42,8 @@ QuillLeaf 是一款面向 Android 的简体中文 EPUB 阅读器。应用展示�
 - **颜色默认保留**：墨水屏优化只控制动画、刷新提示与按完成翻页计数等性能行为，不改变纸色、文字、插图或高亮颜色；开启后仍可切换分页/滚动。「单色显示」是独立选项，旧设置缺少该项时默认关闭；只有显式开启才转为黑白。使用可用硬件接口时，按真实完成翻页计数（默认阈值 10 页）；边界空翻、滚动、重排、跳转、面板、选区/取消及过期回调不计数。
 - **实体键**：在「设置 → 阅读设备」中可开关实体键、反转方向、学习上/下页实体键或清除学习键。阅读会话中 Page Up/Down 可翻页，分页模式的左/右方向键可翻页；音量键仅在「音量键翻页」有效开启时接管。总开关关闭时不截获翻页键。重复按下只算一次，失焦、暂停和销毁时清空按下状态；学习只接受可学习的导航或厂商键，不接受系统、打字、媒体或音量键，并按本机 Build 身份与物理键编码保存，不参与同步。
 
+内置宋体/黑体在正文中优先使用仓库内的 QuillLeaf Text 常用字子集，完整 Noto 原件保留作为生僻字回退；两套字体均为 SIL OFL 1.1，详见下文许可与生成说明。
+
 ### 5. 可选 WebDAV 同步
 
 1. 在「设置」中开启 WebDAV，填写一个**已存在**的 HTTPS 目录和应用专用密码。应用不创建文件夹，也不替你申请账号。
@@ -56,7 +59,8 @@ QuillLeaf 是一款面向 Android 的简体中文 EPUB 阅读器。应用展示�
 - **社区 R3（iFlytek R3 / 起点）仅按精确 Build 四元组识别**：必须同时满足 `MANUFACTURER=iflytek`、`MODEL=iflytek ebook r3`、`DEVICE=xf-r3`、`PRODUCT=xf-r3`（去除首尾空白、忽略大小写）；不按品牌、营销型号、分辨率或子串泛化到其他 iFlytek 设备。识别后仅通过 `Class.forName("android.os.EinkManager")` 与公开的 `getMethod("sendOneFullFrame")` 尝试调用，不使用 `setAccessible`、隐藏 API 绕过或 sysfs；返回 `Boolean false` 视为失败并停用适配器。BOOX 原有路径保留；其他设备不猜测硬件能力，交由系统管理。
 - 当前界面只有简体中文。应用展示名固定为 QuillLeaf，不随系统语言改变；这不会改变包名、数据库或已保存的阅读数据。
 - 不支持 DRM 加密 EPUB、OIDC 登录或多版本子文件（multiple rendition）。Grimmory 3.7.0 以外的版本、其他 WebDAV 服务端实现和真实账号环境未作公开承诺。
-- 公开验证只包含 JVM 单元测试（61 项）、浏览器合成 EPUB 排版/批注/CSP/保色回归、Lint、两种构建和 APK 静态审计；不包含实体电子纸/R3 真机、真实 Grimmory 或真实 WebDAV 服务。合成页、普通设备或 LCD 的结果不能替代实体水墨屏验收。
+- 公开验证只包含 JVM 单元测试（69 项）、浏览器合成 EPUB 排版/批注/取消/字体回退/CSP/保色与性能回归、Lint、构建和 APK 静态审计；不包含实体电子纸/R3 真机、真实 Grimmory 或真实 WebDAV 服务。合成页、普通设备或 LCD 的结果不能替代实体水墨屏验收。
+- 性能与启动验证仅限 JVM、合成 Chromium 与构建结果；实际翻页时延、帧节奏、内存和冷/温启动会受设备、WebView 版本、存储与系统负载影响，不承诺固定性能数字。
 - debug 候选携带 Android 调试证书，不是正式发行签名；release 构建未配置生产签名。debug 与 release 包名不同，发布前还需要独立制定正式签名、升级与备份验证流程。
 
 ## 从源码构建
@@ -94,6 +98,31 @@ debug 网络配置只为 `127.0.0.1` 放行明文流量，便于通过本机端�
 
 属性名 `featherbookIcon` 是为兼容已有命令而保留的内部名称，界面名称始终是 QuillLeaf。图片会被复制到被忽略的 `app/build/generated/featherbookIcon/res` 并只并入 debug 构建；不会写入源码树，也不会进入 release。仓库不附带任何个人图片。使用前请确认你有该图片的使用权，并且不要分发包含个人图标的调试包。不传参数时会恢复默认图标。
 
+### 可选紧凑 debug 候选
+
+`-PcompactCandidate=true` 仅在 debug 构建中启用 R8 缩小，普通 debug 增量构建和 release 不受影响；`app/candidate.pro` 保留应用、Room 与 WorkManager 的反射及持久化入口：
+
+```powershell
+.\gradlew.bat clean assembleDebug -PcompactCandidate=true
+```
+
+该构建仍使用 Android Debug 证书，不是生产签名，也不改变默认 release 未签名的状态。
+
+### 内置字体与 OFL 衍生子集
+
+仓库保留完整的 `NotoSerifCJKsc-Regular.otf` 与 `NotoSansCJKsc-Regular.otf`，并分发由它们生成的 `QuillLeafTextSerif-Regular.otf`、`QuillLeafTextSans-Regular.otf` 常用字子集。两份子集均为 **SIL Open Font License 1.1** 修改版本，保留原始 Adobe 版权并改用独立字体名；完整原件继续保留用于回退和重建，请不要删除。
+
+- 精确上游来源、原件与子集 SHA-256、OFL 链接和生成说明见 `app/src/main/assets/typefaces/NOTICE.txt`。
+- OFL 1.1 全文保留在 `app/src/main/assets/typefaces/OFL.txt`，根 `THIRD_PARTY_NOTICES.md` 亦列明。
+- 生成器是 `tests/build_text_faces.py`，使用 Python 3.12 与 FontTools 4.61.1；它只读取仓库内完整原件和固定码点集合，不访问网络、用户字体或书籍内容：
+
+```powershell
+python -m pip install fonttools==4.61.1
+python tests/build_text_faces.py
+```
+
+脚本会重写两个子集 `.otf` 并校验证字形覆盖与横竖度量；生成后请用 `typefaces/NOTICE.txt` 所列 SHA-256 核验结果。不要用子集替换或删除完整原件。
+
 ## 自动化验证
 
 以下命令都在仓库根目录执行。它们不需要私有账号、私人书籍或专用模拟器。
@@ -115,12 +144,13 @@ python -m pip install playwright
 python tests/reader_browser.py
 python tests/reader_browser.py --annotations
 python tests/reader_cancel.py
+python tests/startup_faces.py
 python tests/reader_perf.py --label public-run --out build/core-qa/perf.json
 ```
 
 默认启动 Chrome 通道。若只有 Edge，可在 PowerShell 中先执行 `$env:QUILLLEAF_BROWSER_CHANNEL = "msedge"` 再运行上述命令（macOS/Linux 使用 `QUILLLEAF_BROWSER_CHANNEL=msedge python ...`）。
 
-测试完全离线，使用 `tests/browser_fixture.py` 生成的三章合成 EPUB（原创测试文字与合成渐变图），不接触真实账号、真实书库或私人图片。脚本通过 `https://reader.invalid/` 提供本地静态资源、拦截并中止所有外部请求，检查分页留白/裁字、可变选区不误翻页、CFI 重排锚点、竖排/Ruby、外部资源阻断，以及墨水屏保色、显式单色、减少动画和仅真实完成翻页计数的行为；`--annotations` 运行批注回归。`reader_cancel.py` 检查章节边界动画被布局重排取消后不跨章、不误计翻页并释放锁；`reader_perf.py` 在相同合成内容上输出本地 JSON 翻页/帧节奏报告。截图和临时结果只写入被忽略的 `build/`，不应提交或发布。
+测试完全离线，使用 `tests/browser_fixture.py` 生成的三章合成 EPUB（原创测试文字与合成渐变图），不接触真实账号、真实书库或私人图片。脚本通过 `https://reader.invalid/` 提供本地静态资源、拦截并中止所有外部请求，检查分页留白/裁字、可变选区不误翻页、CFI 重排锚点、竖排/Ruby、外部资源阻断，以及墨水屏保色、显式单色、减少动画和仅真实完成翻页计数的行为；`--annotations` 运行批注回归。`reader_cancel.py` 检查章节边界动画被布局重排取消后不跨章、不误计翻页并释放锁；`startup_faces.py` 验证常用字子集与完整原字体在合成文本上逐像素一致、生僻字触发完整字体回退且保持外部请求隔离；`reader_perf.py` 在相同合成内容上输出本地 JSON 翻页/帧节奏报告。截图和临时结果只写入被忽略的 `build/`，不应提交或发布。
 
 ### 可选 ADB 辅助工具
 
@@ -157,6 +187,6 @@ python tests/check_apk.py --mode art-free --allow-optimized-resources --skip-sig
 
 ## 许可与第三方组件
 
-项目自有代码按根目录的 [MIT License](LICENSE) 发布，版权为 **2026 siwuli**。随仓库分发的 Foliate JS、zip.js、Noto CJK 字体、Gradle wrapper，以及构建时解析的 AndroidX/Kotlin 等运行时依赖继续适用各自许可；它们不属于可被 MIT 重新许可的代码。
+项目自有代码按根目录的 [MIT License](LICENSE) 发布，版权为 **2026 siwuli**。随仓库分发的 Foliate JS、zip.js、Noto CJK 完整原件与 QuillLeaf Text OFL 衍生子集、Gradle wrapper，以及构建时解析的 AndroidX/Kotlin 等运行时依赖继续适用各自许可；它们不属于可被 MIT 重新许可的代码。衍生子集的来源、版权保留、哈希与重建方式见 `app/src/main/assets/typefaces/NOTICE.txt` 和 `tests/build_text_faces.py`。
 
 完整运行时依赖清单、vendored 源码与字体的版权/许可说明、可选字体下载来源及许可全文见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。测试工具、浏览器和 Android SDK 由开发者环境提供，不随 APK 分发。QuillLeaf 与各上游项目不存在隶属或背书关系。
