@@ -273,6 +273,7 @@ fun Reader(
     }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf("") }
+    val staticDrawCfi = remember(b.key) { arrayOf("") }
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var searched by remember { mutableStateOf(false) }
@@ -459,14 +460,22 @@ fun Reader(
                 val value = msg.getJSONObject("value")
                 place = value
                 val web = view as? ReadingWebView
+                val cfi = value.optString("cfi")
+                val liveTurn = msg.optBoolean("liveTurn")
                 // The new CFI is queued and the DOM position committed. Start one
                 // traversal now. Chromium's own damage supplies any newer frame.
-                if (web != null && screen.fastPages && value.optBoolean("save") && msg.optBoolean("staticPage")) {
-                    if (screen.traceEnabled) {
-                        val sample = screen.timings.find(msg.optInt("traceId"))
-                        if (sample != null && web.drawSamples.size < 12) web.drawSamples.add(sample)
+                if (web != null && screen.fastPages && msg.optBoolean("staticPage")) {
+                    if (liveTurn) {
+                        staticDrawCfi[0] = cfi
+                        web.invalidate()
+                    } else if (value.optBoolean("save") && cfi != staticDrawCfi[0]) {
+                        staticDrawCfi[0] = cfi
+                        web.invalidate()
                     }
-                    web.invalidate()
+                }
+                if (screen.traceEnabled && value.optBoolean("save") && msg.optBoolean("staticPage")) {
+                    val sample = screen.timings.find(msg.optInt("traceId"))
+                    if (sample != null && web != null && web.drawSamples.size < 12) web.drawSamples.add(sample)
                 }
             }
             "turnBegin" -> if (screen.traceEnabled) {

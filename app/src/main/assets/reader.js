@@ -1077,7 +1077,12 @@ view.addEventListener('relocate', ({ detail: d }) => {
         ...pos, page, name, save: false, signature, section, chapterChanged,
         picture: false, hasPrev, hasNext,
     }
-    send('place', visiblePlace, { staticPage: staticMode(), traceId: activeTurnTrace })
+    // A real live page turn needs its static frame invalidated as soon as the
+    // engine has moved the visible page. The coordinator still commits/saves
+    // only after the frame; this flag is for native draw scheduling, not save.
+    const liveTurn = staticMode() && !passive && nav.active?.kind === 'turn' &&
+        nav.active.started && !nav.active.stale
+    send('place', visiblePlace, { staticPage: staticMode(), traceId: activeTurnTrace, liveTurn })
     if (d.reason === 'scroll') noteScrollRelocate()
     if (passive) {
         if (ready) scheduleStartupReconcile()
