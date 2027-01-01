@@ -20,6 +20,11 @@ android {
         debug {
             applicationIdSuffix '.candidate'
             versionNameSuffix '-rc3'
+            // Opt in for a small, installable candidate; normal edit/build stays fast.
+            if (providers.gradleProperty('compactCandidate').orNull == 'true') {
+                minifyEnabled true
+                proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'candidate.pro'
+            }
         }
     }
     buildFeatures { compose true; buildConfig true }
