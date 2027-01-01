@@ -261,10 +261,18 @@ export class View extends HTMLElement {
             this.renderer = document.createElement('foliate-paginator')
         }
         this.renderer.setAttribute('exportparts', 'head,foot,filter')
-        this.renderer.addEventListener('load', e => this.#onLoad(e.detail))
-        this.renderer.addEventListener('relocate', e => this.#onRelocate(e.detail))
-        this.renderer.addEventListener('create-overlayer', e =>
-            e.detail.attach(this.#createOverlayer(e.detail)))
+        // QuillLeaf recovery can replace the renderer on this same view. A
+        // late load/relocation from the retired renderer must not overwrite the
+        // new engine's location, progress, or annotation overlays.
+        this.renderer.addEventListener('load', e => {
+            if (e.currentTarget === this.renderer) this.#onLoad(e.detail)
+        })
+        this.renderer.addEventListener('relocate', e => {
+            if (e.currentTarget === this.renderer) this.#onRelocate(e.detail)
+        })
+        this.renderer.addEventListener('create-overlayer', e => {
+            if (e.currentTarget === this.renderer) e.detail.attach(this.#createOverlayer(e.detail))
+        })
         this.renderer.prepareCFI = (index, range) => this.getCFI(index, range)
         this.renderer.open(book)
         this.#root.append(this.renderer)

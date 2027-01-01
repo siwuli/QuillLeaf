@@ -1,6 +1,8 @@
 package cn.siwu.reader
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -11,9 +13,12 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -32,6 +37,13 @@ fun themeName(index: Int): String = when (index) {
 }
 fun weightName(index: Int): String = listOf("常规", "中等", "半粗", "加粗").getOrElse(index) { "常规" }
 fun orientationName(index: Int): String = listOf("跟随系统", "竖屏", "横屏").getOrElse(index) { "跟随系统" }
+fun handName(value: String): String = when (value) {
+    "left" -> "左手"
+    "right" -> "右手"
+    else -> "关闭"
+}
+val TURN_ANIMATION_NAMES = listOf("无动画", "覆盖", "滑动")
+fun turnAnimationName(index: Int): String = TURN_ANIMATION_NAMES.getOrElse(index) { "无动画" }
 
 private fun pendingDownloads(db: Store) = db.keys("download:").size
 private fun offlineSummary(db: Store): String {
@@ -138,7 +150,8 @@ fun ReadingSettingsFlow(
     config: JSONObject,
     onChange: (JSONObject) -> Unit,
     onBack: () -> Unit,
-    startRoute: String = "root"
+    startRoute: String = "root",
+    onLogout: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val fontStore = remember { FontStore(context) }
@@ -163,6 +176,8 @@ fun ReadingSettingsFlow(
     }
     fun change(key: String, value: Any) =
         onChange(settings(JSONObject(config.toString()).put(key, value)))
+    fun changeHand(value: String) =
+        onChange(settings(JSONObject(config.toString()).put("hand", value).put("oneHand", value != "off")))
 
     BackHandler(onBack = ::goBack)
 
@@ -179,33 +194,52 @@ fun ReadingSettingsFlow(
     val zone = config.getInt("zone")
     val reverse = config.getBoolean("reverse")
     val oneHand = config.getBoolean("oneHand")
+    val hand = config.optString("hand", if (oneHand) "right" else "off")
     val keys = config.getBoolean("keys")
     val volumeOn = keySettings.volumeEnabled(screen.recognizedEreader, keys)
     val statusBar = config.getBoolean("statusBar")
     val navBar = config.getBoolean("navBar")
     val orientation = config.getInt("orientation")
     val keepAwake = config.getBoolean("keepAwake")
+    val turnAnim = config.optInt("turnAnim", 0).coerceIn(0, 2)
+    val animationName = turnAnimationName(turnAnim)
 
     when (route) {
-        "root" -> SettingsScaffold("更多设置", ::goBack) {
-            SettingsSectionLabel("阅读设置")
+        "root" -> SettingsScaffold("阅读设置", ::goBack) {
             SettingsCard {
-                GroupEntry("排版", "字号 $size · ${weightName(weight)}", Icons.Outlined.TextFields) { go("group:typography") }
+                GroupEntry("排版与字体", "字号 $size · ${fontLabel(config, fontStore)}", Icons.Outlined.TextFields) { go("group:typography") }
                 SettingDivider()
-                GroupEntry("显示", "${themeName(tone)} · ${if (scroll) "滚动" else "分页"}", Icons.Outlined.Palette) { go("group:display") }
+                GroupEntry(
+                    "翻页与手势",
+                    "${if (scroll) "连续滚动" else "分页"} · $animationName · " +
+                        if (hand == "off") "触区 $zone%" else "${handName(hand)}单手",
+                    Icons.Outlined.TouchApp
+                ) { go("group:page") }
                 SettingDivider()
-                GroupEntry("操作", "触区 $zone% · ${if (reverse) "反向" else "默认"}", Icons.Outlined.TouchApp) { go("group:operations") }
+                GroupEntry(
+                    "阅读显示",
+                    "${themeName(tone)} · ${if (light < 0) "亮度自动" else "亮度 $light%"}",
+                    Icons.Outlined.Palette
+                ) { go("group:display") }
                 SettingDivider()
-                GroupEntry("阅读设备", "${orientationName(orientation)} · ${if (eink) "墨水屏优化" else "普通显示"}${if (ink) " · 单色" else ""}", Icons.Outlined.Devices) { go("group:device") }
+                GroupEntry(
+                    "水墨屏",
+                    "${screen.profile.label} · ${screen.mode.label} · ${screen.pageMode.label}",
+                    Icons.Outlined.Devices
+                ) { go("group:eink") }
                 SettingDivider()
-                GroupEntry("同步与存储", if (db.get("davOn") == "1") db.get("davStatus").ifBlank { "WebDAV 已开启" } else "WebDAV 未开启", Icons.Outlined.CloudSync) { go("group:sync") }
+                GroupEntry(
+                    "实体按键",
+                    "按键翻页${if (keySettings.enabled) "开" else "关"}${if (volumeOn) " · 音量键" else ""}",
+                    Icons.Outlined.Keyboard
+                ) { go("group:keys") }
             }
             SettingsCard {
                 SettingRow("恢复默认阅读设置", onClick = { confirmReset = true }, error = true)
             }
         }
 
-        "group:typography" -> SettingsScaffold("排版", ::goBack) {
+        "group:typography" -> SettingsScaffold("排版与字体", ::goBack) {
             TypographyControls(
                 config, fontStore, onChange,
                 showFontManagement = true,
@@ -217,7 +251,39 @@ fun ReadingSettingsFlow(
             FontsPage(config, onChange)
         }
 
-        "group:display" -> SettingsScaffold("显示", ::goBack) {
+        "group:page" -> SettingsScaffold("翻页与手势", ::goBack) {
+            SettingsCard {
+                ChoiceSettingRow(
+                    "阅读方式", listOf("分页", "连续滚动"),
+                    if (scroll) 1 else 0
+                ) { if (it == 1) change("scroll", true) else change("scroll", false) }
+                if (!scroll) {
+                    SettingDivider()
+                    val forced = if (eink) "（水墨屏即时）" else if (screen.fastPages) "（静态即时）" else ""
+                    ChoiceSettingRow(
+                        "翻页动画$forced", TURN_ANIMATION_NAMES, turnAnim
+                    ) { change("turnAnim", it) }
+                }
+                SettingDivider()
+                SliderSettingRow(
+                    "点击区域", "$zone%", zone.toFloat(), 15f..40f
+                ) { change("zone", it.roundToInt().coerceIn(15, 40)) }
+                if (hand == "off") {
+                    SettingDivider()
+                    SwitchRow("交换左右点击", reverse) { change("reverse", it) }
+                }
+                SettingDivider()
+                ChoiceSettingRow(
+                    "单手翻页", listOf("关闭", "右手", "左手"),
+                    listOf("off", "right", "left").indexOf(hand).coerceAtLeast(0)
+                ) {
+                    changeHand(listOf("off", "right", "left")[it])
+                }
+            }
+            TouchZonePreview(hand, zone, reverse)
+        }
+
+        "group:display" -> SettingsScaffold("阅读显示", ::goBack) {
             SettingsCard {
                 ChoiceSettingRow("主题", listOf("浅色", "暖色", "护眼", "深色", "纯黑"), THEME_ORDER.indexOf(tone)) {
                     change("tone", THEME_ORDER[it])
@@ -227,22 +293,14 @@ fun ReadingSettingsFlow(
                     change("light", if (follow) -1 else 50)
                 }
                 SettingDivider()
-                SliderSettingRow("亮度", if (light < 0) "跟随系统" else "$light%", (if (light < 0) 50 else light).toFloat(), 2f..100f, enabled = light >= 0) {
+                SliderSettingRow(
+                    "亮度", if (light < 0) "跟随系统" else "$light%",
+                    (if (light < 0) 50 else light).toFloat(), 2f..100f, enabled = light >= 0
+                ) {
                     change("light", it.roundToInt().coerceIn(2, 100))
                 }
-                SettingDivider()
-                ChoiceSettingRow(
-                    "翻页方式", listOf("分页", "连续滚动"),
-                    if (scroll) 1 else 0
-                ) { if (it == 1) change("scroll", true) else change("scroll", false) }
-                SettingDivider()
-                ChoiceSettingRow(
-                    if (screen.fastPages && !scroll) "翻页动画（静态分页）" else if (eink) "翻页动画（墨水屏即时）" else "翻页动画",
-                    listOf("即时", "轻滑", "平滑"),
-                    if (eink || screen.fastPages && !scroll) 0 else config.optInt("turnAnim", 0),
-                    enabled = !eink && (!screen.fastPages || scroll)
-                ) { change("turnAnim", it) }
-                SettingDivider()
+            }
+            SettingsCard {
                 SwitchRow("顶部章节", topBar) { change("topBar", it) }
                 SettingDivider()
                 SwitchRow("底部信息栏", footer) { change("footer", it) }
@@ -253,24 +311,6 @@ fun ReadingSettingsFlow(
                 SettingDivider()
                 SwitchRow("电量", battery) { change("battery", it) }
             }
-        }
-
-        "group:operations" -> SettingsScaffold("操作", ::goBack) {
-            SettingsCard {
-                SliderSettingRow("点击区域", "$zone%", zone.toFloat(), 15f..40f) { change("zone", it.roundToInt().coerceIn(15, 40)) }
-                SettingDivider()
-                SwitchRow("交换左右点击", reverse) { change("reverse", it) }
-                SettingDivider()
-                SwitchRow("单手翻页", oneHand) { change("oneHand", it) }
-                SettingDivider()
-                SwitchRow("音量键翻页", volumeOn) {
-                    keySettings.setVolume(it)
-                    change("keys", it)
-                }
-            }
-        }
-
-        "group:device" -> SettingsScaffold("阅读设备", ::goBack) {
             SettingsCard {
                 SwitchRow("系统状态栏", statusBar) { change("statusBar", it) }
                 SettingDivider()
@@ -280,15 +320,19 @@ fun ReadingSettingsFlow(
                 SettingDivider()
                 SwitchRow("阅读时常亮", keepAwake) { change("keepAwake", it) }
             }
-            DeviceControls()
-            SettingsCard {
-                SettingRow("实体按键", "翻页、反转、学习", onClick = { go("keys") })
-                SettingDivider()
-                SettingRow("设备诊断", "翻页计时、设备与按键", onClick = { go("diagnostics") })
-            }
         }
 
-        "keys" -> SettingsScaffold("实体按键", ::goBack) {
+        "group:eink" -> SettingsScaffold("水墨屏", ::goBack) {
+            DeviceControls()
+        }
+
+        "group:keys" -> SettingsScaffold("实体按键", ::goBack) {
+            SettingsCard {
+                SwitchRow("音量键翻页", volumeOn) {
+                    keySettings.setVolume(it)
+                    change("keys", it)
+                }
+            }
             KeyControls()
         }
 
@@ -296,27 +340,16 @@ fun ReadingSettingsFlow(
             DeviceDiagnostics()
         }
 
-        "group:sync" -> SettingsScaffold("同步与存储", ::goBack) {
-            SettingsCard {
-                SettingRow(
-                    "WebDAV 与备份",
-                    if (db.get("davOn") == "1") db.get("davStatus").ifBlank { "已开启" } else "未开启",
-                    onClick = { go("dav") }
-                )
-                SettingDivider()
-                val pending = remember(tick) { pendingDownloads(db) }
-                SettingRow("下载管理", if (pending > 0) "$pending 个任务" else "无进行中任务", onClick = { go("downloads") })
-                SettingDivider()
-                InfoRow("离线书籍", remember(tick) { offlineSummary(db) })
-            }
-        }
-
         "dav" -> SettingsScaffold("WebDAV 与备份", ::goBack) {
             DavPanel(db, tick)
         }
 
-        "downloads" -> SettingsScaffold("下载管理", ::goBack) {
+        "downloads" -> SettingsScaffold("下载与离线", ::goBack) {
             DownloadsPanel(db)
+        }
+
+        "account" -> SettingsScaffold("Grimmory 账号", ::goBack) {
+            AccountPanel(db, onLogout)
         }
     }
 
@@ -351,6 +384,85 @@ private fun GroupEntry(label: String, summary: String, icon: ImageVector, onClic
         }
         SettingChevron()
     }
+}
+
+@Composable
+private fun TouchZonePreview(hand: String, zone: Int, reverse: Boolean) {
+    val oneHand = hand != "off"
+    val leftLabel = if (oneHand) "下一页" else if (reverse) "下一页" else "上一页"
+    val rightLabel = if (oneHand) "下一页" else if (reverse) "上一页" else "下一页"
+    val centerWeight = (100 - zone * 2).coerceAtLeast(20).toFloat()
+    val shape = RoundedCornerShape(12.dp)
+    val border = if (LocalScreen.current.ink) Color.Black else MaterialTheme.colorScheme.outlineVariant
+    val description = buildString {
+        append("触区示意：左侧$leftLabel，中部菜单，右侧$rightLabel")
+        if (oneHand) append("，${handName(hand)}下方角落上一页")
+    }
+    Box(
+        Modifier.fillMaxWidth().height(112.dp).clip(shape).border(1.dp, border, shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .semantics { contentDescription = description }
+    ) {
+        Row(Modifier.fillMaxSize()) {
+            ZoneBlock(
+                leftLabel, Modifier.weight(zone.toFloat()).fillMaxHeight(),
+                MaterialTheme.colorScheme.primary.copy(alpha = .12f)
+            )
+            ZoneBlock(
+                "菜单", Modifier.weight(centerWeight).fillMaxHeight(),
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            )
+            ZoneBlock(
+                rightLabel, Modifier.weight(zone.toFloat()).fillMaxHeight(),
+                MaterialTheme.colorScheme.primary.copy(alpha = .12f)
+            )
+        }
+        if (oneHand) Box(
+            Modifier.align(if (hand == "left") Alignment.BottomStart else Alignment.BottomEnd)
+                .padding(4.dp)
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = .2f), RoundedCornerShape(8.dp))
+                .padding(horizontal = 8.dp, vertical = 10.dp)
+        ) {
+            Text("上一页", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun ZoneBlock(label: String, modifier: Modifier, color: Color) {
+    Box(modifier.background(color), contentAlignment = Alignment.Center) {
+        Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
+}
+
+@Composable
+private fun AccountPanel(db: Store, onLogout: (() -> Unit)?) {
+    var confirm by remember { mutableStateOf(false) }
+    val account = if (db.standalone) "本地书库"
+        else db.vault.get(db.id)?.str("user").orEmpty().ifBlank { "服务器账号" }
+    SettingsCard {
+        InfoRow("当前书库", account)
+        if (onLogout != null) {
+            SettingDivider()
+            SettingRow(
+                if (db.standalone) "切换到服务器" else "退出账号",
+                onClick = { if (db.standalone) onLogout() else confirm = true },
+                error = !db.standalone
+            )
+        }
+    }
+    if (confirm) AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text("退出账号？") },
+        text = { Text("已下载的书仅原账号可见。") },
+        confirmButton = {
+            TextButton(onClick = {
+                confirm = false
+                onLogout?.invoke()
+            }) { Text("退出账号", color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton({ confirm = false }) { Text("取消") } }
+    )
 }
 
 @Composable

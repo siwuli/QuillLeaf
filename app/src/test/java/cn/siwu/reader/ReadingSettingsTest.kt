@@ -12,6 +12,7 @@ class ReadingSettingsTest {
         assertEquals(0, defaults.getInt("weight"))
         assertFalse(defaults.getBoolean("bold"))
         assertFalse(defaults.getBoolean("oneHand"))
+        assertEquals("off", defaults.getString("hand"))
         assertFalse(defaults.getBoolean("statusBar"))
         assertFalse(defaults.getBoolean("navBar"))
         assertFalse(defaults.getBoolean("keepAwake"))
@@ -81,6 +82,16 @@ class ReadingSettingsTest {
         assertEquals(2, value.getInt("orientation"))
         assertEquals(2, value.getInt("turnAnim"))
         assertTrue(value.getBoolean("bold"))
+    }
+
+    @Test fun chapterPreviewFollowsTheClosestPreviousChapterStart() {
+        val starts = listOf(0f to "风从海上来", 0.25f to "駅の向こう", 0.6f to "冬夜的信")
+        assertEquals("风从海上来", chapterPreview(starts, 0f, "fallback"))
+        assertEquals("风从海上来", chapterPreview(starts, 24.9f, "fallback"))
+        assertEquals("駅の向こう", chapterPreview(starts, 25f, "fallback"))
+        assertEquals("冬夜的信", chapterPreview(starts, 99.9f, "fallback"))
+        assertEquals("当前章", chapterPreview(emptyList(), 40f, "当前章"))
+        assertEquals("全书进度", chapterPreview(listOf(0f to " "), 20f, "fallback"))
     }
 
     @Test fun fontFormatAndSafeNames() {

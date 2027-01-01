@@ -454,6 +454,12 @@ export class Paginator extends HTMLElement {
     #locked = false // while true, prevent any further navigation
     #animation = null
     #layoutEpoch = 0 // invalidates a turn whose animation/layout was superseded
+    #ghost = null
+    #ghostLayer = null
+    #ghostShown = false
+    #ghostFrozen = false
+    #sectionSrc = null
+    #layoutInfo = null
     #styles
     #styleMap = new WeakMap()
     #mediaQuery = matchMedia('(prefers-color-scheme: dark)')
@@ -533,6 +539,17 @@ export class Paginator extends HTMLElement {
             grid-row: 2;
             overflow: hidden;
         }
+        :host([turn-mode="cover"]) #container {
+            position: relative;
+            z-index: 2;
+        }
+        #ghost-layer {
+            position: absolute;
+            display: none;
+            overflow: hidden;
+            pointer-events: none;
+            z-index: 1;
+        }
         /* Static pages keep the iframe and its overlayer in one clipped viewport.
            There is no smooth scroll, transition or intermediate frame. */
         :host([static-pages]:not([flow="scrolled"])) #container {
@@ -584,6 +601,7 @@ export class Paginator extends HTMLElement {
             <div id="background" part="filter"></div>
             <div id="header"></div>
             <div id="container"></div>
+            <div id="ghost-layer"></div>
             <div id="footer"></div>
         </div>
         `
@@ -593,6 +611,7 @@ export class Paginator extends HTMLElement {
         this.#container = this.#root.getElementById('container')
         this.#header = this.#root.getElementById('header')
         this.#footer = this.#root.getElementById('footer')
+        this.#ghostLayer = this.#root.getElementById('ghost-layer')
 
         this.#observer.observe(this.#container)
         this.#container.addEventListener('scroll', () => this.dispatchEvent(new Event('scroll')))
@@ -718,6 +737,7 @@ export class Paginator extends HTMLElement {
     #createView() {
         this.#invalidateLayout()
         this.#columnOffset = null
+        this.#destroyGhost()
         if (this.#view) {
             this.#view.destroy()
             this.#container.removeChild(this.#view.element)
@@ -786,7 +806,9 @@ export class Paginator extends HTMLElement {
             this.#header.replaceChildren()
             this.#footer.replaceChildren()
 
-            return { flow, margin, gap, columnWidth }
+            const result = { flow, margin, gap, columnWidth }
+            this.#layoutInfo = result
+            return result
         }
 
         const divisor = Math.min(maxColumnCount, Math.ceil(size / maxInlineSize))
@@ -810,11 +832,14 @@ export class Paginator extends HTMLElement {
         this.#header.replaceChildren(...heads)
         this.#footer.replaceChildren(...feet)
 
-        return { height, width, margin, gap, columnWidth }
+        const result = { height, width, margin, gap, columnWidth }
+        this.#layoutInfo = result
+        return result
     }
     render() {
         this.#layoutEpoch++
         this.#cancelScrollAnimation()
+        this.#destroyGhost()
         if (!this.#view) return
         const direction = this.#view.refreshDirection?.()
         if (direction) {
@@ -971,11 +996,18 @@ export class Paginator extends HTMLElement {
         return this.#scrollToPage(Math.floor(offset / this.size) + (this.#rtl ? -1 : 1), reason)
     }
     #cancelScrollAnimation() {
-        if (!this.#animation) return
-        this.#animation.cancel()
+        const animation = this.#animation
+        if (!animation) return
+        animation.cancel()
         this.#animation = null
         this.#layoutEpoch++
-        if (this.#view?.element) this.#view.element.style.transform = ''
+        if (this.#view?.element) {
+            this.#view.element.style.transform = ''
+            this.#view.element.style.clipPath = ''
+        }
+        this.#ghostShown = false
+        this.#ghostFrozen = false
+        if (this.#ghostLayer) this.#ghostLayer.style.display = 'none'
     }
     #startScrollAnimation(from, to, duration) {
         const view = this.#view?.element
@@ -990,6 +1022,161 @@ export class Paginator extends HTMLElement {
         )
         this.#animation = animation
         return animation
+    }
+    #destroyGhost() {
+        if (this.#ghost?.view) {
+            try { this.#ghost.view.destroy() } catch {}
+        }
+        this.#ghost = null
+        this.#ghostShown = false
+        this.#ghostFrozen = false
+        if (this.#ghostLayer) {
+            this.#ghostLayer.replaceChildren()
+            this.#ghostLayer.style.display = 'none'
+        }
+    }
+    #hideGhost() {
+        this.#ghostShown = false
+        this.#ghostFrozen = false
+        if (this.#ghostLayer) this.#ghostLayer.style.display = 'none'
+    }
+    #placeGhostLayer() {
+        if (!this.#ghostLayer) return
+        const top = this.#top.getBoundingClientRect()
+        const container = this.#container.getBoundingClientRect()
+        this.#ghostLayer.style.left = (container.left - top.left) + 'px'
+        this.#ghostLayer.style.top = (container.top - top.top) + 'px'
+        this.#ghostLayer.style.width = container.width + 'px'
+        this.#ghostLayer.style.height = container.height + 'px'
+        this.#ghostLayer.style.display = this.#ghostShown ? 'block' : 'none'
+        this.#ghostLayer.dir = this.#top.dir || ''
+        // Re-showing a display:none layer can expose a stale scroll range for
+        // one layout pass. Force layout before setting the old page offset.
+        void this.#ghostLayer.offsetWidth
+    }
+    #positionGhost() {
+        if (!this.#ghost || !this.#view || !this.#ghostLayer) return
+        if (this.#ghostFrozen) return
+        this.#placeGhostLayer()
+        if (!this.#ghostShown) return
+        // The ghost is a real second render of the outgoing page. Position its
+        // scroll viewport exactly like the main container, including RTL.
+        this.#ghostLayer[this.scrollProp] = this.#container[this.scrollProp]
+    }
+    async #prepareCover() {
+        if (this.staticPages || this.scrolled || !this.#view || !this.#sectionSrc || !this.#layoutInfo)
+            return false
+        this.#ghostShown = true
+        this.#ghostFrozen = false
+        // The layer must already have real dimensions while the ghost iframe
+        // loads; display:none would make its first column layout empty.
+        this.#placeGhostLayer()
+        try {
+            let ghost = this.#ghost
+            const reusable = ghost && ghost.src === this.#sectionSrc && ghost.index === this.#index &&
+                ghost.view?.document?.defaultView
+            if (!reusable) {
+                this.#destroyGhost()
+                // #destroyGhost hides the layer for normal cleanup; this load
+                // needs real layout, so restore it before the iframe attaches.
+                this.#ghostShown = true
+                this.#placeGhostLayer()
+                const layer = this.#ghostLayer
+                let view
+                view = new View({
+                    container: this,
+                    onExpand: () => {
+                        if (this.#ghost?.view === view) this.#positionGhost()
+                    },
+                })
+                layer.replaceChildren(view.element)
+                this.#ghost = { view, src: this.#sectionSrc, index: this.#index }
+                const src = this.#sectionSrc
+                const afterLoad = doc => {
+                    if (!doc?.head) return
+                    const before = doc.createElement('style')
+                    const after = doc.createElement('style')
+                    doc.head.prepend(before)
+                    doc.head.append(after)
+                    this.#styleMap.set(doc, [before, after])
+                    this.#applyStylesTo(doc, this.#styles)
+                }
+                await view.load(src, afterLoad, () => this.#layoutInfo)
+                if (this.#ghost?.view !== view || this.#sectionSrc !== src) return false
+                const fonts = view.document?.fonts
+                if (fonts?.ready) await Promise.race([fonts.ready, new Promise(resolve => setTimeout(resolve, 500))])
+                if (this.#ghost?.view !== view || this.#sectionSrc !== src) return false
+                // A custom face can finish after the first expand. Re-columnize
+                // before exposing the ghost page so the outgoing text matches.
+                view.render(this.#layoutInfo)
+                await new Promise(resolve => requestAnimationFrame(resolve))
+                if (this.#ghost?.view !== view || this.#sectionSrc !== src) return false
+                ghost = this.#ghost
+            } else {
+                // A hidden display:none layer can shrink its iframe to zero
+                // columns. Re-columnize with real bounds before copying the
+                // outgoing page's scroll position.
+                ghost.view.render(this.#layoutInfo)
+                await new Promise(resolve => requestAnimationFrame(resolve))
+                if (this.#ghost?.view !== ghost.view || this.#sectionSrc !== ghost.src) return false
+            }
+            this.#positionGhost()
+            // After preparation the old page must remain fixed even if the
+            // ghost's own ResizeObserver expands while the main page moves.
+            this.#ghostFrozen = true
+            return !!ghost
+        } catch (error) {
+            console.warn('SiwuCover', error)
+            this.#destroyGhost()
+            return false
+        }
+    }
+    async #animateCover(fromScroll, epoch) {
+        const element = this.#view?.element
+        if (!element || !this.#ghostLayer || !this.#ghostShown) return false
+        const top = this.#top.getBoundingClientRect()
+        const container = this.#container.getBoundingClientRect()
+        const box = element.getBoundingClientRect()
+        // A clip isolates ONLY the destination page in the outgoing/current
+        // wide strip. The old page underneath remains the real ghost render.
+        const horizontal = this.scrollProp === 'scrollLeft'
+        const left = Math.max(0, container.left - box.left)
+        const up = Math.max(0, container.top - box.top)
+        const clip = horizontal
+            ? `inset(0px ${Math.max(0, box.width - left - container.width)}px 0px ${left}px)`
+            : `inset(${up}px 0px ${Math.max(0, box.height - up - container.height)}px 0px)`
+        const to = this.#container[this.scrollProp]
+        const delta = to - fromScroll
+        if (!(Math.abs(delta) > 0.5)) return false
+        // delta = destination - origin. With the strip already at destination,
+        // this starts the clipped destination just outside its incoming edge.
+        const transform = horizontal
+            ? `translate3d(${delta}px, 0, 0)` : `translate3d(0, ${delta}px, 0)`
+        element.style.clipPath = clip
+        const duration = Math.max(1, Number(this.getAttribute('turn-duration') ?? 180))
+        const animation = element.animate(
+            [{ transform }, { transform: 'translate3d(0, 0, 0)' }],
+            { duration, easing: 'cubic-bezier(0.22, 0.7, 0.24, 1)', fill: 'forwards' },
+        )
+        this.#animation = animation
+        let finished = true
+        try { await animation.finished } catch { finished = false }
+        if (!finished || this.#animation !== animation || this.#layoutEpoch !== epoch) {
+            if (this.#animation === animation) {
+                this.#animation = null
+                animation.cancel()
+                element.style.transform = ''
+                element.style.clipPath = ''
+            }
+            this.#hideGhost()
+            return false
+        }
+        this.#animation = null
+        animation.cancel()
+        element.style.transform = ''
+        element.style.clipPath = ''
+        this.#hideGhost()
+        return true
     }
     async #scrollTo(offset, reason, smooth) {
         this.#cancelScrollAnimation()
@@ -1012,7 +1199,8 @@ export class Paginator extends HTMLElement {
         }
         // FIXME: vertical-rl only, not -lr
         if (this.scrolled && this.#vertical) offset = -offset
-        if ((reason === 'snap' || smooth) && this.hasAttribute('animated')) {
+        const turnMode = this.getAttribute('turn-mode') || 'slide'
+        if ((reason === 'snap' || smooth) && this.hasAttribute('animated') && turnMode === 'slide') {
             const duration = Number(this.getAttribute('turn-duration') ?? 300)
             const animation = this.#startScrollAnimation(element[scrollProp], offset, duration)
             if (animation) {
@@ -1109,6 +1297,7 @@ export class Paginator extends HTMLElement {
         this.#index = index
         const hasFocus = this.#view?.document?.hasFocus()
         if (src) {
+            this.#sectionSrc = src
             const view = this.#createView()
             const afterLoad = doc => {
                 if (doc.head) {
@@ -1174,6 +1363,42 @@ export class Paginator extends HTMLElement {
     }
     cancelPrepare() {
         this.#cancelPrepare()
+    }
+    // Explicit seeks, selection and panel barriers own the next location. Stop
+    // the turn animation and release its page-turn lock instead of waiting for
+    // a transition that is no longer the user's intent.
+    cancelTurnAnimation() {
+        this.#cancelScrollAnimation()
+    }
+    transitionState() {
+        // Read-only test/diagnostic view of the real transition (no content or
+        // private book data). It reports the actual render layer and animation.
+        const element = this.#view?.element
+        const computed = element ? getComputedStyle(element) : null
+        let tx = 0, ty = 0
+        if (computed?.transform && computed.transform !== 'none') {
+            const values = computed.transform.match(/matrix(?:3d)?\(([^)]+)\)/)?.[1]
+                ?.split(',').map(Number)
+            if (values?.length === 6) { tx = values[4]; ty = values[5] }
+            else if (values?.length === 16) { tx = values[12]; ty = values[13] }
+        }
+        return {
+            mode: this.getAttribute('turn-mode') || '',
+            animated: this.hasAttribute('animated'),
+            duration: this.getAttribute('turn-duration') || '0',
+            ghost: !!this.#ghost,
+            ghostDisplay: this.#ghostLayer?.style.display || 'none',
+            ghostScroll: this.#ghostLayer?.[this.scrollProp] ?? 0,
+            mainScroll: this.#container[this.scrollProp],
+            ghostWidth: this.#ghostLayer?.scrollWidth ?? 0,
+            ghostHeight: this.#ghostLayer?.scrollHeight ?? 0,
+            animation: !!this.#animation,
+            clipPath: element?.style.clipPath || 'none',
+            transform: computed?.transform || 'none',
+            tx, ty,
+            locked: this.#locked,
+            page: this.page,
+        }
     }
     #invalidateLayout() {
         this.#cacheGeneration++
@@ -1479,14 +1704,42 @@ export class Paginator extends HTMLElement {
             const prev = dir === -1
             this.#lastTurnDir = dir
             const epoch = this.#layoutEpoch
+            const requestedMode = document.hidden ? 'none' : (this.getAttribute('turn-mode') || 'slide')
+            const coverMode = requestedMode === 'cover' && !this.staticPages && !this.scrolled
+            let coverReady = false
+            let fromScroll = 0
+            if (coverMode) {
+                // Prepare the outgoing page before the engine can unload or
+                // replace the current section. A chapter boundary uses a cut
+                // below; it never pretends to be a same-page cover transition.
+                coverReady = await this.#prepareCover()
+                fromScroll = this.#container[this.scrollProp]
+            }
             const result = await (prev ? this.#scrollPrev(distance) : this.#scrollNext(distance))
-            if (!result || result.cancelled) return false
+            if (!result || result.cancelled) {
+                if (coverReady) this.#hideGhost()
+                return false
+            }
             // A render or another scroll may have superseded this animation.
             // Never cross a chapter boundary from a cancelled/stale turn.
-            if (result.shouldGo && this.#layoutEpoch === epoch) await this.#goTo({
-                index: this.#adjacentIndex(dir),
-                anchor: prev ? () => 1 : () => 0,
-            })
+            if (result.shouldGo) {
+                if (this.#layoutEpoch === epoch) {
+                    if (coverReady) this.#hideGhost()
+                    await this.#goTo({
+                        index: this.#adjacentIndex(dir),
+                        anchor: prev ? () => 1 : () => 0,
+                    })
+                } else if (coverReady) this.#hideGhost()
+                return true
+            }
+            if (coverReady) {
+                if (this.#layoutEpoch !== epoch || document.hidden ||
+                    this.getAttribute('turn-mode') !== 'cover') {
+                    this.#hideGhost()
+                    return false
+                }
+                if (!await this.#animateCover(fromScroll, epoch)) return false
+            }
             return true
         } finally {
             this.#locked = false
@@ -1520,9 +1773,8 @@ export class Paginator extends HTMLElement {
         }]
         return []
     }
-    setStyles(styles) {
-        this.#styles = styles
-        const $$styles = this.#styleMap.get(this.#view?.document)
+    #applyStylesTo(doc, styles) {
+        const $$styles = this.#styleMap.get(doc)
         if (!$$styles) return
         const [$beforeStyle, $style] = $$styles
         if (Array.isArray(styles)) {
@@ -1530,6 +1782,13 @@ export class Paginator extends HTMLElement {
             $beforeStyle.textContent = beforeStyle
             $style.textContent = style
         } else $style.textContent = styles
+    }
+    setStyles(styles) {
+        this.#styles = styles
+        // Reader typography/colors changed: any cached old-page render is stale.
+        this.#destroyGhost()
+        this.#applyStylesTo(this.#view?.document, styles)
+        if (!this.#styleMap.get(this.#view?.document)) return
 
         // NOTE: needs `requestAnimationFrame` in Chromium
         requestAnimationFrame(() =>
@@ -1544,6 +1803,7 @@ export class Paginator extends HTMLElement {
     destroy() {
         this.#observer.unobserve(this)
         this.#cancelScrollAnimation()
+        this.#destroyGhost()
         this.#cancelPrepare()
         this.#mutationObserver?.disconnect()
         this.#mutationObserver = null

@@ -23,6 +23,7 @@ class SettingsFontTest {
         assertFalse(d.getBoolean("bold"))
         assertEquals(0, d.getInt("orientation"))
         assertEquals("", d.getString("fontId"))
+        assertEquals("off", d.getString("hand"))
         assertTrue(d.getBoolean("topBar"))
         assertTrue(d.getBoolean("footer"))
         assertTrue(d.getBoolean("pageInfo"))
@@ -33,7 +34,7 @@ class SettingsFontTest {
         for (forbidden in listOf("ink", "fontUrl", "fontFormat", "uiSize", "book", "cfi", "anchor"))
             assertFalse(forbidden, d.has(forbidden))
         assertEquals(setOf("tone", "font", "size", "height", "space", "edge", "topMargin", "bottomMargin", "zone", "light", "weight", "bold",
-            "orientation", "turnAnim", "scroll", "vertical", "keys", "reverse", "oneHand", "statusBar", "navBar", "keepAwake",
+            "orientation", "turnAnim", "scroll", "vertical", "keys", "reverse", "oneHand", "hand", "statusBar", "navBar", "keepAwake",
             "topBar", "footer", "pageInfo", "clock", "battery", "fontId"), d.keys().asSequence().toSet())
     }
 
@@ -101,12 +102,43 @@ class SettingsFontTest {
         assertTrue(reset.getBoolean("footer"))
     }
 
+    @Test fun oneHandModeMigratesExplicitlyAndRoundTrips() {
+        val legacyOn = settings(JSONObject().put("oneHand", true))
+        assertTrue(legacyOn.getBoolean("oneHand"))
+        assertEquals("right", legacyOn.getString("hand"))
+
+        val legacyOff = settings(JSONObject().put("oneHand", false))
+        assertFalse(legacyOff.getBoolean("oneHand"))
+        assertEquals("off", legacyOff.getString("hand"))
+
+        val left = settings(JSONObject().put("hand", "left").put("oneHand", false))
+        assertTrue(left.getBoolean("oneHand"))
+        assertEquals("left", left.getString("hand"))
+
+        val invalid = settings(JSONObject().put("hand", "both").put("oneHand", true))
+        assertTrue(invalid.getBoolean("oneHand"))
+        assertEquals("right", invalid.getString("hand"))
+
+        val reset = settings(JSONObject())
+        assertFalse(reset.getBoolean("oneHand"))
+        assertEquals("off", reset.getString("hand"))
+    }
+
     @Test fun themeOrderMatchesTheFiveNamedThemesAndLegacyCodesStayStable() {
         assertEquals(listOf(0, 1, 3, 2, 4), THEME_ORDER)
         assertEquals(listOf("浅色", "暖色", "护眼", "深色", "纯黑"), THEME_ORDER.map(::themeName))
         assertEquals("夜间 from 0.2 keeps its old code", "深色", themeName(2))
         assertEquals(listOf("常规", "中等", "半粗", "加粗"), (0..3).map(::weightName))
         assertEquals(listOf("跟随系统", "竖屏", "横屏"), (0..2).map(::orientationName))
+        assertEquals(listOf("关闭", "右手", "左手"), listOf("off", "right", "left").map(::handName))
+    }
+
+    @Test fun animationCodesNameThreeDistinctModes() {
+        assertEquals(listOf("无动画", "覆盖", "滑动"), TURN_ANIMATION_NAMES)
+        assertEquals("无动画", turnAnimationName(0))
+        assertEquals("覆盖", turnAnimationName(1))
+        assertEquals("滑动", turnAnimationName(2))
+        assertEquals("无动画", turnAnimationName(99))
     }
 
     @Test fun uiDensityIsIndependentAndDefaultsToCompactStandard() {

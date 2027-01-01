@@ -122,59 +122,57 @@ import androidx.compose.ui.text.style.TextOverflow
 @Composable fun SettingsPage(db:Store,tick:Int,books:List<Book>,config:JSONObject,update:(JSONObject)->Unit,logout:()->Unit,uiSize:UiSize,onUiSize:(UiSize)->Unit,page:String,onPage:(String)->Unit) {
     val context=LocalContext.current
     val fontStore=remember{FontStore(context)}
-    var confirmExit by remember { mutableStateOf(false) }
     if(page!="home") {
         key(page) {
-            ReadingSettingsFlow(db,config,update,onBack={onPage("home")},startRoute=page)
+            ReadingSettingsFlow(db,config,update,onBack={onPage("home")},startRoute=page,onLogout=logout)
         }
         return
     }
     val pending=remember(tick){db.keys("download:").size}
     val offline=remember(tick,books){books.filter{it.epub && db.file(it).isFile}}
+    val hand=config.optString("hand",if(config.optBoolean("oneHand",false))"right" else "off")
+    val animation=turnAnimationName(config.optInt("turnAnim",0))
+    val pageMode=if(config.getBoolean("scroll"))"连续滚动" else "分页"
+    val gesture=when(hand){"left"->"左手单手";"right"->"右手单手";else->"默认触区"}
+    val account=if(db.standalone)"本地书库"
+        else db.vault.get(db.id)?.str("user").orEmpty().ifBlank{"服务器账号"}
+    val downloadSummary=if(pending>0)"$pending 个任务 · 离线 ${offline.size} 本"
+        else "离线 ${offline.size} 本 · ${formatBytes(offline.sumOf{db.file(it).length()})}"
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom=18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
         SettingsSectionLabel("阅读")
         SettingsCard {
-            SettingRow("阅读设置","${themeName(config.getInt("tone"))} · ${config.getInt("size")}号",onClick={onPage("root")})
+            SettingRow("阅读设置","$pageMode · $animation · $gesture",onClick={onPage("root")})
             SettingDivider()
             SettingRow("字体管理",fontLabel(config,fontStore),onClick={onPage("fonts")})
         }
 
-        SettingsSectionLabel("同步与存储")
+        SettingsSectionLabel("书库与下载")
+        SettingsCard {
+            SettingRow("下载与离线",downloadSummary,onClick={onPage("downloads")})
+        }
+
+        SettingsSectionLabel("同步与服务器")
         SettingsCard {
             SettingRow("WebDAV 与备份",if(db.get("davOn")=="1")db.get("davStatus").ifBlank{"已开启"} else "未开启",onClick={onPage("dav")})
             SettingDivider()
-            SettingRow("下载管理",if(pending>0)"$pending 个任务" else "无进行中任务",onClick={onPage("downloads")})
-            SettingDivider()
-            InfoRow("离线书籍","${offline.size} 本 · ${formatBytes(offline.sumOf{db.file(it).length()})}")
+            SettingRow("Grimmory 账号",account,onClick={onPage("account")})
         }
 
-        SettingsSectionLabel("界面")
+        SettingsSectionLabel("外观")
         SettingsCard {
-            Column(Modifier.padding(horizontal=14.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(7.dp)) {
+            Column(Modifier.padding(horizontal=14.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                 Text("界面大小",fontSize=15.sp,fontWeight=FontWeight.Medium)
                 Choices(UiSize.entries.map{it.label},uiSize.ordinal){onUiSize(UiSize.entries[it])}
             }
         }
 
-        SettingsSectionLabel("账号")
+        SettingsSectionLabel("关于与诊断")
         SettingsCard {
-            InfoRow("当前书库", if(db.standalone)"本地书库" else db.vault.get(db.id)?.str("user").orEmpty().ifBlank{"服务器账号"})
+            InfoRow("版本","${context.getString(R.string.app_name)} ${BuildConfig.VERSION_NAME}")
             SettingDivider()
-            SettingRow(if(db.standalone)"切换到服务器" else "退出账号",onClick={if(db.standalone)logout() else confirmExit=true},error=!db.standalone)
+            SettingRow("设备诊断","翻页计时、设备与按键",onClick={onPage("diagnostics")})
         }
-        Text(
-            "${context.getString(R.string.app_name)} ${BuildConfig.VERSION_NAME}",
-            Modifier.fillMaxWidth().padding(top=8.dp, bottom=4.dp),
-            fontSize=12.sp, color=MaterialTheme.colorScheme.onSurfaceVariant, textAlign=TextAlign.Center
-        )
     }
-    if(confirmExit) AlertDialog(
-        onDismissRequest={confirmExit=false},
-        title={Text("退出账号？")},
-        text={Text("退出后需重新登录，已下载的书仅原账号可见。")},
-        confirmButton={TextButton({confirmExit=false;logout()}){Text("确认退出",color=MaterialTheme.colorScheme.error)}},
-        dismissButton={TextButton({confirmExit=false}){Text("取消")}}
-    )
 }
 fun containsVolume(title:String,volume:java.math.BigDecimal)=
     Regex("""(?<![\d.])\d+(?:\.\d+)?(?![\d.])""").findAll(title).any {it.value.toBigDecimal().compareTo(volume)==0}

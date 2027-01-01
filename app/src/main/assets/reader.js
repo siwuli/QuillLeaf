@@ -23,15 +23,26 @@ document.body.append(view)
 let prefs, ready = false, moved = false, restoredPercent = null
 const annotations = annotationLayer(view,send,()=>prefs,()=>{ moved=false; moveStartCfi='' })
 let previousSection = null, lastSection = 0, chapters = []
-let stableCfi = "", generation = 0, turnChain = Promise.resolve()
-// Non-turn navigation and reflows invalidate a turn that was already in flight.
-let navVersion = 0, barrierVersion = 0, navigationBusy = 0
+let stableCfi = "", committedCfi = "", generation = 0
+// A navigation that is no longer the newest explicit intent becomes stale. Its
+// underlying engine call may still settle, but it must never publish progress.
+let navVersion = 0, barrierVersion = 0
 // A non-user layout relocation invalidates in-flight page turns, and the
 // logical startup location is reconciled after delayed layout settles.
 let layoutEpoch = 0, startupTarget = null, startupToken = 0
-let lastTurnChapter = false, lastTurnPicture = false
-let lastCfi = '', lastSave = '', moveStartCfi = '', reflow
+let lastCfi = '', lastSave = '', moveStartCfi = '', reflow, bookSource = null
 let activeTurnTrace = 0
+let visiblePlace = null, visibleReal = false
+// The navigation coordinator owns every location-changing operation. Only one
+// engine call runs at a time; explicit seeks coalesce to the newest request.
+const NAV_TURN_TIMEOUT = 1800
+const NAV_SEEK_TIMEOUT = 2600
+const NAV_RECOVER_TIMEOUT = 9000
+const nav = {
+    active: null, turns: [], pendingSeek: null, nextSeq: 0,
+    running: false, recovering: false, recovery: null, fatal: false, lastRecovery: '',
+}
+let traceClock = 0
 // Use a separate CSS family for each actual file. Replacing a single face under the
 // same name can leave a previous face visible while Android WebView reflows.
 const faceName = url => 'Siwu_' + url.split('/').pop().replace(/[^a-zA-Z0-9]/g, '_')
@@ -73,9 +84,16 @@ const signal = (invalidate = true) => {
     if (!ready) return
     cancelReflow()
     view.renderer.cancelPrepare?.()
-    if (invalidate) navVersion++
-    moved = true
-    moveStartCfi = lastCfi
+    if (invalidate) {
+        navVersion++
+        if (nav.active) {
+            nav.active.stale = true
+            cancelTurnAnimation()
+        }
+        invalidateStartupTarget()
+    }
+    moved = false
+    moveStartCfi = ''
     restoredPercent = null
 }
 const PAPER = [
@@ -86,110 +104,224 @@ const PAPER = [
     ['#000000', '#e3eae5'],
 ]
 const WEIGHTS = [400, 500, 600, 700]
-
-// A page counts only after the engine has actually settled on another page.
-// Blocked turns, boundary no-ops, selection locks and reflows never emit turned.
-const performTurn = async (forward, trace) => {
-    view.renderer.cancelPrepare?.()
-    if (annotations.locked()) return false
-    const barrier = barrierVersion
-    // Only a startup resize is allowed to delay a turn. A replacement resize
-    // inherits the same opening. Actual navigation and selection cancel it.
-    if (reflow?.opening) {
-        const opening = reflow.opening
-        while (reflow?.opening === opening) await reflow.finished
-        if (barrier !== barrierVersion || annotations.locked() || reflow || navigationBusy ||
-            startupTarget?.location !== opening || !startupTargetValid(startupTarget)) return false
-    }
-    const version = navVersion
-    // A late layout already displaced the restored page. Keep this turn in the
-    // normal FIFO until that specific recovery finishes. Never replay a turn.
-    const target = startupTarget
-    if (target?.recovery && startupTargetValid(target)) {
-        await target.recovery
-        if (!startupTargetValid(target) || version !== navVersion || barrier !== barrierVersion ||
-            annotations.locked() || reflow || navigationBusy || view.renderer.page !== target.page) return false
-    }
-    const before = lastCfi
-    const epoch = layoutEpoch
-    const currentGeneration = generation
-    const wasReflow = !!reflow
-    const wasScrolling = scrolling()
-    signal(false)
-    const from = lastSection
-    const begin = trace ? performance.now() : 0
-    if (trace) view.renderer.measureRange = true
-    if (trace) {
-        view.renderer.lastCacheHit = null
-        view.renderer.lastPrepareMs = 0
-        view.renderer.lastCacheGeneration = -1
-        view.renderer.lastCommitMs = 0
-        view.lastCfiMs = 0
-        view.lastCfiPrepared = false
-    }
-    activeTurnTrace = trace ? trace.id : 0
-    let result
-    try { result = forward ? await view.next() : await view.prev() }
-    finally { activeTurnTrace = 0 }
-    const placed = trace ? performance.now() : 0
-    if (trace) {
-        trace.recovery = Math.round(begin - trace.run)
-        trace.nav = Math.round(placed - begin)
-        trace.range = Math.round(view.renderer.rangeMs ?? 0)
-        trace.cache = view.renderer.lastCacheHit === null ? null : !!view.renderer.lastCacheHit
-        trace.prepare = Math.round(view.renderer.lastPrepareMs ?? 0)
-        trace.generation = view.renderer.lastCacheGeneration ?? -1
-        trace.cfi = Math.round(view.lastCfiMs ?? 0)
-        trace.cfiPrepared = !!view.lastCfiPrepared
-        trace.commit = Math.round(view.renderer.lastCommitMs ?? 0)
-    }
-    // A committed same-section static page has no asynchronous scroll to settle.
-    // Keep one frame boundary between queued turns, two on all other paths.
-    if (staticMode() && from === lastSection && !wasReflow && !reflow)
-        await new Promise(resolve => requestAnimationFrame(resolve))
-    else await afterLayout()
-    if (trace) trace.waitFrame = Math.round(performance.now() - placed)
-    const after = lastCfi
-    const changed = !wasScrolling && !scrolling() && !wasReflow && !reflow &&
-        generation === currentGeneration && version === navVersion && barrier === barrierVersion &&
-        epoch === layoutEpoch &&
-        navigationBusy === 0 &&
-        !annotations.locked() && !!after && !!before && after !== before
-    if (changed) {
-        // Only a committed user turn invalidates the startup target. A turn
-        // discarded by a layout anchor leaves the target available so the
-        // restored page can be reconciled after that layout settles.
-        invalidateStartupTarget()
-        if (trace) trace.changed = true
-        send('turned', { changed: true, staticPage: staticMode(), trace, forward, cfi: after, chapterChanged: lastTurnChapter, picture: lastTurnPicture })
-        return true
-    }
-    moved = false
-    moveStartCfi = ''
-    return result
+const COVER_MS = 180
+const SLIDE_MS = 240
+const reducedMotionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)')
+function effectiveAnimation() {
+    // Stored mode is preserved; E Ink, static pages, scroll mode, fixed layout
+    // and reduced-motion requests use a real instant cut instead.
+    if (scrolling() || prefs.eink || prefs.reduceMotion || reducedMotionQuery?.matches ||
+        (prefs.fastPages && !view.isFixedLayout) || view.isFixedLayout)
+        return { mode: 'none', duration: 0 }
+    const chosen = Number(prefs.turnAnim)
+    if (chosen === 1) return { mode: 'cover', duration: COVER_MS }
+    if (chosen === 2) return { mode: 'slide', duration: SLIDE_MS }
+    return { mode: 'none', duration: 0 }
 }
-let touchSequence = 0
-const turn = (forward, keyId) => {
-    const trace = prefs.turnTrace ? { id: keyId || --touchSequence, static: staticMode() } : null
-    const queued = trace ? performance.now() : 0
+function applyAnimationAttributes() {
+    const renderer = view?.renderer
+    if (!renderer) return
+    const animation = effectiveAnimation()
+    renderer.toggleAttribute('animated', animation.duration > 0)
+    renderer.setAttribute('turn-mode', animation.mode)
+    renderer.setAttribute('turn-duration', String(animation.duration))
+}
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+const withTimeout = (promise, ms, label) => {
+    let timer
+    return Promise.race([
+        Promise.resolve(promise).then(value => ({ value }), error => ({ error })),
+        new Promise(resolve => { timer = setTimeout(() => resolve({ timeout: true }), ms) }),
+    ]).then(result => {
+        clearTimeout(timer)
+        if (result.timeout) throw new Error(label + ' timeout')
+        if (result.error) throw result.error
+        return result.value
+    })
+}
+function cancelTurnAnimation() {
+    try { view.renderer?.cancelTurnAnimation?.() } catch {}
+}
+function opLive(op) {
+    return nav.active === op && !op.stale && !op.timedOut
+}
+function navState() {
+    return {
+        active: nav.active ? { kind: nav.active.kind, id: nav.active.id ?? null, seek: nav.active.seekType ?? null } : null,
+        queuedTurns: nav.turns.length,
+        pendingSeek: nav.pendingSeek ? { kind: nav.pendingSeek.seekType, id: nav.pendingSeek.id ?? null } : null,
+        running: nav.running, recovering: nav.recovering, fatal: nav.fatal,
+        committedCfi, lastCfi, lastSection, version: navVersion, barrier: barrierVersion,
+        lastRecovery: nav.lastRecovery,
+    }
+}
+window.readerNavState = navState
+function traceSkipped(op) {
+    if (!op.trace || op.traceClosed) return
+    op.traceClosed = true
+    view.renderer.measureRange = false
+    send('turnSkipped', op.trace)
+}
+function settlePromise(op) {
+    let resolve
+    op.promise = new Promise(done => { resolve = done })
+    op.resolve = resolve
+    return op.promise
+}
+function dropQueuedTurns() {
+    const dropped = nav.turns.splice(0)
+    for (const op of dropped) {
+        op.stale = true
+        traceSkipped(op)
+        op.resolve(false)
+    }
+}
+function staleActiveForExplicit(reason) {
+    if (!nav.active) return
+    nav.active.stale = true
+    cancelTurnAnimation()
+}
+function reportSeekResult(op, ok, reason, extra = {}) {
+    if (op.id == null || op.reported) return
+    op.reported = true
+    send('navResult', { id: op.id, ok, kind: op.seekType, reason: reason || '', ...extra })
+}
+function enqueueTurn(forward, keyId) {
+    const trace = prefs.turnTrace ? { id: keyId || --traceClock, static: staticMode() } : null
+    const op = {
+        kind: 'turn', forward, trace, seq: ++nav.nextSeq, stale: false, timedOut: false,
+        // A turn that is only waiting for a layout must survive the layout it is
+        // waiting for. Only engine work that already began becomes stale.
+        started: false,
+        traceClosed: false, queuedAt: trace ? performance.now() : 0,
+    }
     if (trace) send('turnBegin', trace)
-    const run = async () => {
-        if (trace) {
-            trace.run = performance.now()
-            trace.queue = Math.round(trace.run - queued)
-        }
-        try { return await performTurn(forward, trace) }
-        catch (e) { moved = false; moveStartCfi = ''; throw e }
-        finally {
-            if (trace) {
-                view.renderer.measureRange = false
-                if (!trace.changed) send('turnSkipped', trace)
+    settlePromise(op)
+    if (nav.fatal) {
+        op.stale = true
+        traceSkipped(op)
+        op.resolve(false)
+        return op.promise
+    }
+    nav.turns.push(op)
+    pumpNav()
+    return op.promise
+}
+function requestNavigation(seekType, arg, id) {
+    const op = {
+        kind: 'seek', seekType, arg, id: id == null ? null : Number(id),
+        seq: ++nav.nextSeq, stale: false, timedOut: false, reported: false,
+    }
+    settlePromise(op)
+    if (!ready || nav.fatal) {
+        reportSeekResult(op, false, 'not-ready')
+        op.resolve(false)
+        return op.promise
+    }
+    navVersion++
+    staleActiveForExplicit(seekType)
+    dropQueuedTurns()
+    if (nav.pendingSeek) {
+        const previous = nav.pendingSeek
+        nav.pendingSeek = null
+        previous.stale = true
+        reportSeekResult(previous, false, 'superseded')
+        previous.resolve(false)
+    }
+    if (seekType === 'jump' || seekType === 'fraction' || seekType === 'chapter') annotations.block(false)
+    if (seekType === 'jump') annotations.clear()
+    nav.pendingSeek = op
+    pumpNav()
+    return op.promise
+}
+async function waitUntil(predicate, op, timeout = NAV_TURN_TIMEOUT) {
+    const begin = performance.now()
+    while (!predicate()) {
+        if (op && (op.stale || op.timedOut)) return false
+        if (performance.now() - begin > timeout) throw new Error('navigation wait timeout')
+        await sleep(12)
+    }
+    return true
+}
+async function pumpNav() {
+    if (nav.running) return
+    nav.running = true
+    try {
+        while (true) {
+            if (!ready || nav.fatal) {
+                dropQueuedTurns()
+                if (nav.pendingSeek) {
+                    const pending = nav.pendingSeek
+                    nav.pendingSeek = null
+                    reportSeekResult(pending, false, nav.fatal ? 'fatal' : 'not-ready')
+                    pending.resolve(false)
+                }
+                break
+            }
+            let op = null
+            if (nav.pendingSeek) {
+                op = nav.pendingSeek
+                nav.pendingSeek = null
+            } else if (nav.turns.length) {
+                if (nav.pendingSeek) continue
+                op = nav.turns.shift()
+            } else break
+            nav.active = op
+            if (op.stale) {
+                nav.active = null
+                if (op.kind === 'turn') {
+                    traceSkipped(op)
+                    op.resolve(false)
+                } else {
+                    if (!op.reported) reportSeekResult(op, false, 'superseded')
+                    op.resolve(false)
+                }
+                continue
+            }
+            let result = false, failure = null, timedOut = false
+            const timeout = op.kind === 'turn' ? NAV_TURN_TIMEOUT : NAV_SEEK_TIMEOUT
+            const work = Promise.resolve()
+                .then(() => op.kind === 'turn' ? runTurn(op) : runSeek(op))
+                .then(value => ({ value }), error => ({ error }))
+            const settled = await Promise.race([
+                work,
+                new Promise(resolve => setTimeout(() => resolve({ timeout: true }), timeout)),
+            ])
+            if (settled.timeout) {
+                timedOut = true
+                op.timedOut = true
+                op.stale = true
+                failure = new Error('navigation timeout')
+            } else if (settled.error) {
+                failure = settled.error
+            } else {
+                result = !!settled.value
+            }
+            nav.active = null
+            if (failure) {
+                await recoverReader((op.kind === 'turn' ? 'turn' : 'seek') + ':' + (timedOut ? 'timeout' : 'error'), op)
+            }
+            if (op.kind === 'turn') {
+                if (!result) traceSkipped(op)
+                op.resolve(!!result)
+            } else {
+                if (!result && !op.stale) {
+                    reportSeekResult(op, false, failure ? (timedOut ? 'timeout' : 'error') : 'failed')
+                }
+                op.resolve(!!result)
+            }
+            if (nav.fatal) {
+                dropQueuedTurns()
+                break
             }
         }
+    } finally {
+        nav.running = false
+        if (ready && !nav.fatal && (nav.pendingSeek || nav.turns.length)) queueMicrotask(() => { pumpNav() })
     }
-    turnChain = turnChain.then(run, run)
-    return turnChain
 }
+const turn = (forward, keyId) => enqueueTurn(forward, keyId)
 function invalidateStartupTarget() {
     startupTarget = null
     startupToken++
@@ -219,6 +351,231 @@ function scheduleStartupReconcile() {
     })().catch(error => console.warn('SiwuStartup reconcile', error))
         .finally(() => { target.recovery = null })
 }
+function visiblePicture() {
+    if (!prefs.eink || prefs.scanPictures === false) return false
+    return view.renderer.getContents().some(({ doc }) => {
+        const frame = doc.defaultView.frameElement.getBoundingClientRect()
+        return [...doc.images].some(img => {
+            const rect = img.getBoundingClientRect()
+            return rect.width * rect.height > 12000 && rect.right + frame.left > 0 && rect.left + frame.left < innerWidth &&
+                rect.bottom + frame.top > 0 && rect.top + frame.top < innerHeight
+        })
+    })
+}
+// A saving place is emitted here, after a real location is visible and the
+// operation is still current. Relocation events never persist by themselves.
+function commitPosition(meta = {}) {
+    if (!visiblePlace || !visiblePlace.cfi || !ready) return false
+    const place = { ...visiblePlace, save: true }
+    if (meta.chapterChanged !== undefined) place.chapterChanged = !!meta.chapterChanged
+    if (meta.picture !== undefined) place.picture = !!meta.picture
+    else place.picture = false
+    place.navKind = meta.navKind || ''
+    if (meta.navId != null) place.navId = meta.navId
+    const extra = { staticPage: staticMode() }
+    if (meta.traceId != null) extra.traceId = meta.traceId
+    committedCfi = place.cfi
+    stableCfi = place.cfi
+    lastSave = place.cfi
+    send('place', place, extra)
+    return true
+}
+async function runTurn(op) {
+    const trace = op.trace
+    const beginRun = performance.now()
+    if (trace) {
+        trace.run = beginRun
+        trace.queue = Math.round(beginRun - op.queuedAt)
+    }
+    try {
+        if (!opLive(op) || !ready || annotations.locked()) return false
+        // Resize/config relayout is part of the serialized pipeline. A turn
+        // never races a pending reflow, and a user seek cancels it explicitly.
+        await waitUntil(() => !reflow, op, NAV_TURN_TIMEOUT)
+        if (!opLive(op) || !ready || annotations.locked()) return false
+        const target = startupTarget
+        if (target?.recovery && startupTargetValid(target)) {
+            await Promise.race([target.recovery, sleep(NAV_TURN_TIMEOUT)])
+            if (!opLive(op) || !ready || annotations.locked() || reflow || target.recovery) return false
+            if (startupTargetValid(target) && view.renderer.page !== target.page) return false
+        }
+        if (!opLive(op) || !ready || annotations.locked()) return false
+        const barrier = barrierVersion, version = navVersion, epoch = layoutEpoch, currentGeneration = generation
+        const before = lastCfi, fromSection = lastSection
+        const wasScrolling = scrolling()
+        const wasReflow = !!reflow
+        view.renderer.cancelPrepare?.()
+        const begin = trace ? performance.now() : 0
+        if (trace) {
+            trace.recovery = Math.round(begin - trace.run)
+            view.renderer.measureRange = true
+            view.renderer.lastCacheHit = null
+            view.renderer.lastPrepareMs = 0
+            view.renderer.lastCacheGeneration = -1
+            view.renderer.lastCommitMs = 0
+            view.lastCfiMs = 0
+            view.lastCfiPrepared = false
+        }
+        activeTurnTrace = trace ? trace.id : 0
+        op.started = true
+        let result
+        try { result = op.forward ? await view.next() : await view.prev() }
+        finally { activeTurnTrace = 0 }
+        const placed = trace ? performance.now() : 0
+        if (trace) {
+            trace.nav = Math.round(placed - begin)
+            trace.range = Math.round(view.renderer.rangeMs ?? 0)
+            trace.cache = view.renderer.lastCacheHit === null ? null : !!view.renderer.lastCacheHit
+            trace.prepare = Math.round(view.renderer.lastPrepareMs ?? 0)
+            trace.generation = view.renderer.lastCacheGeneration ?? -1
+            trace.cfi = Math.round(view.lastCfiMs ?? 0)
+            trace.cfiPrepared = !!view.lastCfiPrepared
+            trace.commit = Math.round(view.renderer.lastCommitMs ?? 0)
+        }
+        if (staticMode() && fromSection === lastSection && !reflow)
+            await new Promise(resolve => requestAnimationFrame(resolve))
+        else await afterLayout()
+        if (trace) trace.waitFrame = Math.round(performance.now() - placed)
+        const after = lastCfi
+        const valid = opLive(op) && ready && generation === currentGeneration &&
+            version === navVersion && barrier === barrierVersion && epoch === layoutEpoch &&
+            !reflow && !annotations.locked() && visibleReal && !!visiblePlace && !!after
+        if (!valid) return false
+        if (wasScrolling || wasReflow || scrolling()) {
+            // Scroll/page-key movement is progress, but it is not a paginated
+            // page turn and must not increment completed-turn E Ink counters.
+            if (wasScrolling && scrolling() && after !== before) {
+                commitPosition({
+                    navKind: 'scroll', traceId: trace ? trace.id : null,
+                    chapterChanged: visiblePlace.section !== fromSection,
+                })
+                return true
+            }
+            return false
+        }
+        if (!before || after === before) return false
+        invalidateStartupTarget()
+        const chapterChanged = visiblePlace.section !== fromSection
+        const picture = visiblePicture()
+        if (trace) trace.changed = true
+        commitPosition({
+            navKind: 'turn', traceId: trace ? trace.id : null,
+            chapterChanged, picture,
+        })
+        send('turned', {
+            changed: true, staticPage: staticMode(), trace, forward: op.forward,
+            cfi: after, chapterChanged, picture,
+        })
+        return true
+    } finally {
+        if (trace) view.renderer.measureRange = false
+    }
+}
+async function runSeek(op) {
+    if (!opLive(op) || !ready) return false
+    // Config/resize reflow may have been scheduled just before this seek.
+    // Explicit navigation wins it, so cancel it and invalidate its waiters.
+    cancelReflow()
+    const pendingRecovery = startupTarget?.recovery
+    if (pendingRecovery) await Promise.race([pendingRecovery, sleep(NAV_TURN_TIMEOUT)])
+    if (!opLive(op) || !ready) return false
+    annotations.block(false)
+    view.renderer.cancelPrepare?.()
+    restoredPercent = null
+    const before = lastCfi, beforeSection = lastSection ?? visiblePlace?.section ?? 0
+    let target
+    if (op.seekType === 'jump' || op.seekType === 'link') target = op.arg
+    else if (op.seekType === 'fraction') {
+        const fraction = Number(op.arg)
+        if (!Number.isFinite(fraction)) return false
+        target = { fraction: Math.min(.999999, Math.max(0, fraction)) }
+    } else if (op.seekType === 'chapter') {
+        const current = chapterAt(lastSection ?? visiblePlace?.section ?? 0)
+        const chapter = chapters[current + (op.arg ? 1 : -1)]
+        if (!chapter) return false
+        target = chapter.href
+    } else return false
+    let resolved
+    try { resolved = view.resolveNavigation(target) } catch (error) { resolved = null }
+    if (!resolved || typeof resolved.index !== 'number') return false
+    const expectedSection = resolved.index
+    if (!opLive(op)) return false
+    let returned
+    try { returned = await view.goTo(target) } catch (error) { throw error }
+    if (!returned) return false
+    await afterLayout()
+    if (!opLive(op) || !ready) return false
+    if (!visibleReal || !visiblePlace || !lastCfi || visiblePlace.section !== expectedSection) return false
+    if (annotations.locked()) return false
+    if (!opLive(op)) return false
+    invalidateStartupTarget()
+    const picture = visiblePicture()
+    if (!commitPosition({
+        navKind: op.seekType, navId: op.id, chapterChanged: visiblePlace.section !== beforeSection, picture,
+    })) return false
+    reportSeekResult(op, true, '', {
+        cfi: lastCfi, page: visiblePlace.page, percentage: visiblePlace.percentage,
+        section: visiblePlace.section,
+    })
+    return true
+}
+async function recoverReader(reason, failedOp) {
+    if (nav.recovery) return nav.recovery
+    nav.recovering = true
+    nav.recovery = (async () => {
+        send('recovering', { reason, kind: failedOp?.kind || '', seekType: failedOp?.seekType || '' })
+        const anchor = committedCfi || startupTarget?.cfi || (stableCfi && lastCfi) || ''
+        ready = false
+        moved = false
+        moveStartCfi = ''
+        try {
+            cancelReflow()
+            generation++
+            navVersion++
+            layoutEpoch++
+            startupToken++
+            startupTarget = null
+            annotations.clear()
+            view.close()
+            if (!bookSource) throw new Error('missing book source')
+            await withTimeout(view.open(bookSource), 6500, 'reopen')
+            buildChapters()
+            send('toc', toc(view.book.toc))
+            sendChapters()
+            paint()
+            if (anchor?.startsWith?.('epubcfi('))
+                await withTimeout(view.goTo(anchor), NAV_SEEK_TIMEOUT, 'restore')
+            else
+                await withTimeout(view.init({ showTextStart: false }), NAV_SEEK_TIMEOUT, 'init')
+            await withTimeout(waitDocumentFonts(), 3000, 'fonts')
+            await afterLayout()
+            if (!view.isFixedLayout) {
+                const logical = lastCfi || anchor
+                view.renderer.render()
+                if (logical) await withTimeout(view.goTo(logical), NAV_SEEK_TIMEOUT, 'relayout')
+            }
+            await afterLayout()
+            stableCfi = lastCfi || anchor
+            lastSave = stableCfi
+            if (!committedCfi) committedCfi = stableCfi
+            moved = false
+            moveStartCfi = ''
+            ready = true
+            nav.lastRecovery = reason
+            send('recovered', { reason, cfi: lastCfi, committed: committedCfi, page: visiblePlace?.page || '' })
+            return true
+        } catch (error) {
+            console.error('SiwuRecover', error)
+            nav.fatal = true
+            ready = false
+            send('navFatal', { reason, cfi: committedCfi, message: String(error) })
+            return false
+        } finally {
+            nav.recovering = false
+        }
+    })()
+    try { return await nav.recovery } finally { nav.recovery = null }
+}
 function renderSignature(value) {
     return ['font', 'fontId', 'fontUrl', 'size', 'edge', 'topMargin', 'bottomMargin', 'space', 'height', 'bold', 'weight', 'vertical', 'scroll']
         .map(key => String(value[key]))
@@ -230,9 +587,6 @@ function layoutSignature() {
 function paint() {
     const r = view.renderer
     const { ink, tone, size, height, space, bold, vertical } = prefs
-    const eink = !!prefs.eink
-    const turnAnim = Number(prefs.turnAnim)
-    const turnDuration = eink || (prefs.fastPages && !scrolling() && !view.isFixedLayout) ? 0 : turnAnim === 2 ? 240 : turnAnim === 1 ? 140 : 0
     const edge = Math.min(prefs.edge, innerWidth / 4)
     const [paper, text] = ink ? ['#fff', '#000'] : (PAPER[tone] || PAPER[0])
     const fontUrl = prefs.fontUrl || ''
@@ -247,8 +601,7 @@ function paint() {
     view.style.cssText = 'display:block;position:fixed;inset:0;width:100%;height:100%'
     r.style.cssText = 'display:block;width:100%;height:100%'
     r.toggleAttribute('static-pages', staticMode())
-    r.toggleAttribute('animated', turnDuration > 0)
-    r.setAttribute('turn-duration', String(turnDuration))
+    applyAnimationAttributes()
     r.setAttribute('flow', scrolling() ? 'scrolled' : 'paginated')
     // Compose already reserved both physical top/bottom gutters. In paginated mode
     // half the horizontal inset comes from the grid and half from column padding.
@@ -261,7 +614,7 @@ function paint() {
     ).join('\n')
     r.setStyles?.(`
         ${fontRule}
-        ${staticMode() ? 'html,body { touch-action: manipulation; scroll-behavior:auto!important; }' : ''}
+        html,body { touch-action: manipulation; ${staticMode() ? 'scroll-behavior:auto!important;' : ''} }
         :root,body { background:${paper}!important; color:${text}!important; font-size:${size}px!important;
             ${vertical ? 'writing-mode:vertical-rl!important;' : ''} }
         ${family ? ':root body, :root body :is(' + textNodes + ') {font-family:' + family + '!important;}' : ''}
@@ -316,6 +669,21 @@ function buildChapters() {
     mapped.sort((a, b) => a.index - b.index)
     chapters = mapped.filter((item, index) => index === 0 || item.index !== mapped[index - 1].index)
 }
+function sendChapters() {
+    // The renderer's fraction-to-section mapping is content-size based. Send
+    // the same starts to the native slider so dragging previews the exact
+    // chapter the eventual single commit will select, without any page jump.
+    const fractions = view.getSectionFractions?.() ?? []
+    const marks = []
+    for (const chapter of chapters) {
+        const fraction = Number(fractions[chapter.index] ?? 0)
+        const name = chapter.label?.trim() || ('第 ' + (chapter.index + 1) + ' 章')
+        if (marks.length && marks[marks.length - 1].fraction === fraction) {
+            marks[marks.length - 1].name = name
+        } else marks.push({ fraction, name })
+    }
+    send('chapters', marks)
+}
 function chapterAt(section) {
     let index = -1
     for (let i = 0; i < chapters.length; i++) {
@@ -324,14 +692,35 @@ function chapterAt(section) {
     }
     return index
 }
+function handSetting() {
+    if (prefs?.hand === 'left' || prefs?.hand === 'right') return prefs.hand
+    // Existing rc6 preferences stored only the boolean. An enabled legacy
+    // mode becomes the physical right-hand layout; disabled stays off.
+    return prefs?.oneHand ? 'right' : 'off'
+}
 function tap(x, y) {
     if (annotations.locked()) { annotations.clear(); return }
-    if (prefs.oneHand && y < 0.38) {
+    const zone = Math.min(40, Math.max(15, Number(prefs.zone) || 30)) / 100
+    const hand = handSetting()
+    if (hand !== 'off') {
+        const px = x * innerWidth, py = y * innerHeight
+        // A real 56px minimum target in the same-side bottom corner. The
+        // remaining left/right reading area always advances; the center opens
+        // the panel. This removes the old top-38% menu that forced two taps.
+        const cornerW = Math.max(56, innerWidth * 0.14)
+        const cornerH = Math.max(56, innerHeight * 0.11)
+        const previous = py >= innerHeight - cornerH &&
+            (hand === 'right' ? px >= innerWidth - cornerW : px <= cornerW)
+        if (previous) { turn(false); return }
+        if (x <= zone || x >= 1 - zone) { turn(true); return }
         send('bar', true)
         return
     }
-    if (x < prefs.zone / 100) turn(prefs.reverse)
-    else if (x > 1 - prefs.zone / 100) turn(!prefs.reverse)
+    // Ordinary mode keeps the adjustable edge zones and the explicit reverse
+    // switch. In an RTL publication the physical edges follow reading order.
+    const leftForward = (view.book?.dir === 'rtl') !== !!prefs.reverse
+    if (x < zone) turn(leftForward)
+    else if (x > 1 - zone) turn(!leftForward)
     else send('bar', true)
 }
 // Android can move focus to the first footnote when leaving touch mode.
@@ -376,50 +765,88 @@ function gestures(doc, index) {
             focusReveal = false
         }
     }, true)
-    let start, swiped = false
+    let start = null, swiped = false, tracking = false
+    const tracked = () => tracking && !!start && !annotations.locked() && !scrolling() && !view.isFixedLayout
+    const finishTrack = () => { tracking = false; start = null; swiped = false }
 
     doc.addEventListener('touchstart', e => {
-        start = e.changedTouches[0]
-        swiped = false
-    }, true)
+        const touch = e.changedTouches[0]
+        finishTrack()
+        if (!touch || e.touches.length !== 1 || annotations.locked() || scrolling() || view.isFixedLayout) return
+        start = touch
+        tracking = true
+    }, { capture: true, passive: true })
     doc.addEventListener('touchmove', e => {
-        if (!start || annotations.locked()) return
-        if (Math.abs(e.touches[0].screenX - start.screenX) > 9 || Math.abs(e.touches[0].screenY - start.screenY) > 9) {
-            swiped = true
-            signal()
+        if (!tracked()) return
+        if (e.touches.length !== 1) { finishTrack(); return }
+        const touch = e.touches[0]
+        if (Math.abs(touch.screenX - start.screenX) > 9 || Math.abs(touch.screenY - start.screenY) > 9) {
+            if (!swiped) {
+                swiped = true
+                signal()
+            }
         }
-        if ((prefs.eink || staticMode()) && !scrolling()) { e.stopImmediatePropagation(); if (swiped) e.preventDefault() }
+        // A single touch belongs to this gesture recognizer, never to the
+        // paginator's private snap or to a synthesized second tap.
+        e.stopImmediatePropagation()
+        if (swiped) e.preventDefault()
     }, { capture: true, passive: false })
     doc.addEventListener('touchend', e => {
-        if ((!prefs.eink && !staticMode()) || scrolling()) return
+        if (!tracking) return
+        const began = start, moved = swiped
+        const touch = e.changedTouches[0]
+        finishTrack()
+        if (!began || !moved || !touch) return
+        const dx = touch.screenX - began.screenX
+        const dy = touch.screenY - began.screenY
+        suppressClickUntil = performance.now() + 500
         e.stopImmediatePropagation()
-        if (!start || !swiped) return
-        const dx = e.changedTouches[0].screenX - start.screenX
-        const dy = e.changedTouches[0].screenY - start.screenY
-        if (Math.max(Math.abs(dx), Math.abs(dy)) > 35) turn((Math.abs(dx) > Math.abs(dy) ? dx : dy) < 0)
-    }, true)
+        e.preventDefault()
+        if (annotations.locked() || scrolling()) return
+        if (Math.max(Math.abs(dx), Math.abs(dy)) > 35) {
+            const rtl = view.book?.dir === 'rtl'
+            const forward = Math.abs(dx) > Math.abs(dy) ? (rtl ? dx > 0 : dx < 0) : dy < 0
+            turn(forward)
+        }
+    }, { capture: true, passive: false })
+    doc.addEventListener('touchcancel', () => finishTrack(), true)
     doc.addEventListener('click', e => {
-        if (e.target.closest('a')) { signal(); return }
+        if (performance.now() < suppressClickUntil) {
+            e.preventDefault()
+            e.stopImmediatePropagation()
+            return
+        }
+        // Library links navigate through the serialized link operation. They
+        // are never a page-zone tap; a link click must not emit a turn.
+        if (e.target.closest('a')) return
         if (swiped || !doc.getSelection().isCollapsed) return
         const frame = doc.defaultView.frameElement.getBoundingClientRect()
         tap((e.clientX + frame.left) / innerWidth, (e.clientY + frame.top) / innerHeight)
     })
 }
-view.addEventListener('click', e => { if (ready) tap(e.clientX / innerWidth, e.clientY / innerHeight) })
+let suppressClickUntil = 0
+view.addEventListener('click', e => {
+    if (ready && performance.now() >= suppressClickUntil) tap(e.clientX / innerWidth, e.clientY / innerHeight)
+})
 view.addEventListener('load', e => {
     applyTextFace(e.detail.doc, selectedFamily())
     annotations.attach(e.detail.doc, e.detail.index)
     gestures(e.detail.doc, e.detail.index)
 })
 view.addEventListener('external-link', e => e.preventDefault())
+view.addEventListener('link', e => {
+    // Foliate emits this before following the link inside its own renderer.
+    // A cancelled event lets the navigation coordinator own the location.
+    e.preventDefault()
+    if (!ready || annotations.locked()) return
+    requestNavigation('link', e.detail.href)
+})
 view.addEventListener('relocate', ({ detail: d }) => {
+    // view.js already drops late events from a retired renderer generation.
     const r = view.renderer
     // Re-render/re-anchor and selection relocations are not user page turns,
     // but they still move the visible location and must update it without saving.
     const passive = d.reason === 'anchor' || d.reason === 'selection'
-    // Only a relocation that actually changes the visible location can
-    // invalidate an in-flight turn; same-location re-anchors are normal load work.
-    if (d.reason === 'anchor' && d.cfi !== lastCfi) layoutEpoch++
     if (passive) {
         moved = false
         moveStartCfi = ''
@@ -432,19 +859,18 @@ view.addEventListener('relocate', ({ detail: d }) => {
     const onRealPage = fixed || scrolling() ||
         (textPages > 0 && pageNumber >= 1 && pageNumber <= textPages && !!d.range)
     if (!onRealPage) {
+        visibleReal = false
         if (passive && ready) scheduleStartupReconcile()
         return
     }
+    visibleReal = true
     const actualPercent = Math.max(0, Math.min(100, 100 * (d.fraction ?? 0)))
     const pos = { cfi: d.cfi, href: d.pageItem?.href ?? d.tocItem?.href ?? '', percentage: passive ? actualPercent : (restoredPercent ?? actualPercent) }
 
     const page = paginated && textPages > 0 ? pageNumber + ' / ' + textPages : ''
     const name = d.tocItem?.label || '第 ' + ((d.section?.current ?? 0) + 1) + ' 章'
-    const samePageTurn = !!moveStartCfi && d.cfi === moveStartCfi
     lastCfi = d.cfi
-    const save = !passive && ready && !reflow && !annotations.locked() && moved && !!d.cfi && d.cfi !== lastSave && onRealPage && !samePageTurn
-    if (save) stableCfi = lastSave = d.cfi
-    else if (passive) stableCfi = d.cfi
+    if (passive) stableCfi = d.cfi
     const signature = layoutSignature()
     const section = d.section?.current ?? lastSection ?? 0
     lastSection = section
@@ -453,25 +879,16 @@ view.addEventListener('relocate', ({ detail: d }) => {
     const hasNext = chapterIndex >= 0 && chapterIndex < chapters.length - 1
     const chapterChanged = previousSection != null && section !== previousSection
     previousSection = section
-    const picture = save && prefs.eink && prefs.scanPictures !== false && view.renderer.getContents().some(({ doc }) => {
-        const frame = doc.defaultView.frameElement.getBoundingClientRect()
-        return [...doc.images].some(img => {
-            const rect = img.getBoundingClientRect()
-            return rect.width * rect.height > 12000 && rect.right + frame.left > 0 && rect.left + frame.left < innerWidth &&
-                rect.bottom + frame.top > 0 && rect.top + frame.top < innerHeight
-        })
-    })
-    if (!passive) {
-        lastTurnChapter = chapterChanged
-        lastTurnPicture = picture
+    // Relocation only publishes the visible location. A saving place is
+    // emitted once by the navigation coordinator after a successful settle.
+    visiblePlace = {
+        ...pos, page, name, save: false, signature, section, chapterChanged,
+        picture: false, hasPrev, hasNext,
     }
-    send('place', { ...pos, page, name, save, signature, section, chapterChanged, picture, hasPrev, hasNext },
-        { staticPage: staticMode(), traceId: activeTurnTrace })
+    send('place', visiblePlace, { staticPage: staticMode(), traceId: activeTurnTrace })
     if (passive) {
         if (ready) scheduleStartupReconcile()
-        return
     }
-    if (save && !scrolling()) moved = false
 })
 window.addEventListener("error", e => console.error(e.message, e.error?.stack))
 const afterLayout = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
@@ -480,11 +897,13 @@ async function start({ config, location, bookmarks, session, measure }) {
     annotations.init(session,bookmarks)
     const blob = await (await fetch('/book.epub')).blob()
     if (measure) send('measure', 1)
-    await view.open(new File([blob], 'book.epub', { type: 'application/epub+zip' }))
+    bookSource = new File([blob], 'book.epub', { type: 'application/epub+zip' })
+    await view.open(bookSource)
 
     if (measure) send('measure', 2)
     send('toc', toc(view.book.toc))
     buildChapters()
+    sendChapters()
     paint()
     if (location.cfi && location.cfi.startsWith('epubcfi(')) {
         restoredPercent = location.percentage
@@ -508,8 +927,11 @@ async function start({ config, location, bookmarks, session, measure }) {
     }
     await restoreLocalPage(location)
     stableCfi = lastSave = lastCfi
-    ready = true
     retainOpening(location)
+    // The opening target, not a transient short-viewport page, is the
+    // confirmed position that recovery must preserve.
+    committedCfi = startupTarget?.cfi || lastCfi || ''
+    ready = true
     send('ready', true)
 }
 // Android may expose a shorter viewport before the system bars retract.
@@ -551,6 +973,17 @@ function scheduleReflow(anchor, resize = false) {
     moved = false
     const current = ++generation
     navVersion++
+    // A turn that was already running when the layout changed is invalidated
+    // here. A turn queued AFTER this reflow must wait for it; the reflow must
+    // not wait for that newer turn or the two would deadlock.
+    const priorActive = nav.active
+    // A turn still waiting for the previous reflow has not touched the engine;
+    // waiting for it here would deadlock the very layout it is waiting on.
+    const priorStarted = !!priorActive && (priorActive.kind !== 'turn' || priorActive.started)
+    if (nav.active?.kind === 'turn' && nav.active.started) {
+        nav.active.stale = true
+        cancelTurnAnimation()
+    }
     clearTimeout(reflow?.timer)
     reflow?.resolve?.()
     const pending = reflow = { anchor, opening }
@@ -558,6 +991,15 @@ function scheduleReflow(anchor, resize = false) {
     pending.timer = setTimeout(async () => {
         if (current !== generation) return
         try {
+            // A config command can arrive while one engine operation is still
+            // settling. Let it unwind first so render and goTo never overlap.
+            const idleBegin = performance.now()
+            while (current === generation && priorStarted && nav.active === priorActive &&
+                performance.now() - idleBegin < NAV_TURN_TIMEOUT)
+                await sleep(12)
+            if (current !== generation) return
+            if (priorStarted && nav.active === priorActive) return
+            if (!opening) anchor = stableCfi || committedCfi || lastCfi || anchor
             await waitDocumentFonts()
             if (current !== generation) return
             await afterLayout()
@@ -583,7 +1025,8 @@ async function command(type, arg) {
     if (type === 'config') {
         const needsReflow = prefs.fastPages !== arg.fastPages || renderSignature(prefs) !== renderSignature(arg)
         const needsPaint = needsReflow || prefs.tone !== arg.tone || prefs.ink !== arg.ink ||
-            prefs.eink !== arg.eink || prefs.turnAnim !== arg.turnAnim
+            prefs.eink !== arg.eink || prefs.turnAnim !== arg.turnAnim ||
+            prefs.reduceMotion !== arg.reduceMotion
         if (!needsPaint) {
             prefs = arg
             return
@@ -605,30 +1048,41 @@ async function command(type, arg) {
         pageKeys++
         try {
             for (const { doc } of view.renderer.getContents()) releaseLink(doc.activeElement)
-            if (typeof arg === "boolean") await turn(arg)
-            else await turn(arg.forward, arg.id)
+            if (typeof arg === "boolean") return await turn(arg)
+            return await turn(arg.forward, arg.id)
         } finally { pageKeys-- }
     }
     if (type === 'jump') {
-        annotations.clear()
-        navigationBusy++
-        try { signal(); await view.goTo(arg) } finally { navigationBusy-- }
+        return requestNavigation('jump', arg)
     }
     if (type === 'fraction') {
-        navigationBusy++
-        try { signal(); await view.goToFraction(Math.min(.999999, arg)) } finally { navigationBusy-- }
+        const fraction = arg && typeof arg === 'object' ? arg.fraction : arg
+        const id = arg && typeof arg === 'object' ? arg.id : null
+        return requestNavigation('fraction', fraction, id)
     }
     if (type === 'chapter') {
-        const current = chapterAt(lastSection ?? 0)
-        const target = chapters[current + (arg ? 1 : -1)]
-        if (target) {
-            navigationBusy++
-            try { signal(); await view.goTo(target.href) } finally { navigationBusy-- }
-        }
+        return requestNavigation('chapter', !!arg)
     }
     if (type === 'marks') return annotations.update(arg)
-    if (type === 'clearSelection') { barrierVersion++; return annotations.clear() }
-    if (type === 'panel') { barrierVersion++; return annotations.block(arg) }
+    if (type === 'clearSelection') {
+        barrierVersion++
+        if (nav.active?.kind === 'turn') {
+            nav.active.stale = true
+            cancelTurnAnimation()
+        }
+        return annotations.clear()
+    }
+    if (type === 'panel') {
+        barrierVersion++
+        if (arg) {
+            dropQueuedTurns()
+            if (nav.active?.kind === 'turn') {
+                nav.active.stale = true
+                cancelTurnAnimation()
+            }
+        }
+        return annotations.block(arg)
+    }
     if (type === 'search') {
         const found = []
         for await (const group of view.search({ query: arg, drawOptions: { color: prefs.ink ? 'black' : '#48785e', width: 2 } })) {
@@ -648,5 +1102,7 @@ window.addEventListener('resize', () => {
     scheduleReflow(anchor, true)
     paint()
 })
+reducedMotionQuery?.addEventListener?.('change', () => { if (ready) applyAnimationAttributes() })
+document.addEventListener('visibilitychange', () => { if (ready) applyAnimationAttributes() })
 window.reader = (type, arg) => command(type, arg).catch(error => { console.error(String(error), error.stack); send('error', type) })
 send('boot', true)

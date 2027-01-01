@@ -85,7 +85,13 @@ fun settings(source: JSONObject): JSONObject = JSONObject().apply {
     put("bold", getInt("weight") >= 3)
     number("orientation", 0, 0, 2)
     number("turnAnim", 0, 0, 2)
-    for (k in listOf("scroll", "vertical", "keys", "reverse", "oneHand", "statusBar", "navBar", "keepAwake"))
+    // rc6 stored one-hand mode as a boolean. Preserve an enabled choice as the
+    // physical right-hand layout; the explicit new value is portable as well.
+    val storedHand = source.optString("hand", "").takeIf { it == "off" || it == "left" || it == "right" }
+    val hand = storedHand ?: if (source.optBoolean("oneHand", false)) "right" else "off"
+    put("hand", hand)
+    put("oneHand", hand != "off")
+    for (k in listOf("scroll", "vertical", "keys", "reverse", "statusBar", "navBar", "keepAwake"))
         put(k, source.optBoolean(k, false))
     for (k in listOf("topBar", "footer", "pageInfo", "clock", "battery"))
         put(k, source.optBoolean(k, true))
@@ -96,6 +102,15 @@ fun readerPageLabel(page: String, percentage: Double): String {
     val current = page.trim()
     val percent = "%.1f%%".format(percentage)
     return if (current.isBlank()) percent else "$current · $percent"
+}
+
+fun chapterPreview(starts: List<Pair<Float, String>>, percent: Float, fallback: String): String {
+    if (starts.isEmpty()) return fallback
+    var name = starts.first().second
+    for ((start, label) in starts) {
+        if (percent >= start * 100f) name = label else break
+    }
+    return name.ifBlank { "全书进度" }
 }
 
 fun batteryPercent(level: Int, scale: Int): Int {
@@ -260,6 +275,10 @@ fun Reader(
     var searching by remember { mutableStateOf(false) }
     var searched by remember { mutableStateOf(false) }
     var drag by remember { mutableStateOf<Float?>(null) }
+    var pendingSeek by remember { mutableStateOf<Long?>(null) }
+    var seekSeq by remember { mutableStateOf(0L) }
+    var chapterStarts by remember { mutableStateOf<List<Pair<Float, String>>>(emptyList()) }
+    var recovering by remember { mutableStateOf(false) }
     var dayTone by rememberSaveable { mutableStateOf(if (config.getInt("tone") !in listOf(2, 4)) config.getInt("tone") else 0) }
     val tone = live.getInt("tone")
     val paper = if (ink) Color.White else readingPaper(tone)
@@ -279,9 +298,15 @@ fun Reader(
     // Resolve only after settings migration. The portable config keeps its existing slot and id.
     val fastPages = screen.fastPages && !live.getBoolean("scroll")
     val scanPictures = screen.supported && screen.intervalEffective != 0 && screen.picture
-    val engineConfig = remember(live, fontStore, fastPages, scanPictures, screen.traceEnabled) {
+    val reduceMotion = runCatching {
+        android.provider.Settings.Global.getFloat(
+            context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f
+        ) == 0f
+    }.getOrDefault(false)
+    val engineConfig = remember(live, fontStore, fastPages, scanPictures, screen.traceEnabled, reduceMotion) {
         readerFontConfig(live, fontStore.resolve(live.str("fontId")))
             .put("fastPages", fastPages).put("scanPictures", scanPictures).put("turnTrace", screen.traceEnabled)
+            .put("reduceMotion", reduceMotion)
     }
 
     fun command(type: String, arg: Any) {
@@ -298,6 +323,10 @@ fun Reader(
     fun closePanels() {
         panel = ""
         backStack.value = emptyList()
+        // A closed preview is not a pending UI transaction anymore. The JS
+        // coordinator still finishes or supersedes the seek deterministically.
+        drag = null
+        pendingSeek = null
     }
     fun open(next: String) {
         if (interaction.busy) clearInteraction()
@@ -325,7 +354,6 @@ fun Reader(
         when (panel) {
             "" -> exit()
             "main" -> panel = ""
-            "settings" -> panel = ""
             "advanced" -> panel = "main"
             else -> panel = "main"
         }
@@ -422,6 +450,7 @@ fun Reader(
                 startupMark("ready")
                 view?.markReadableFrame()
                 loading = false
+                recovering = false
                 db.put("opened", b.key)
             }
             "place" -> {
@@ -468,6 +497,27 @@ fun Reader(
             "annotationError" -> toast("部分标记未能定位，请在划线列表中查看")
             "selectionLimit" -> toast("选文过长，请分段选择")
             "toc" -> toc = msg.getJSONArray("value")
+            "chapters" -> chapterStarts = msg.getJSONArray("value").objects().mapNotNull { item ->
+                runCatching { item.optDouble("fraction").toFloat() to item.optString("name") }.getOrNull()
+            }
+            "navResult" -> msg.optJSONObject("value")?.let { value ->
+                val id = value.optLong("id", -1L)
+                if (pendingSeek != null && pendingSeek == id) {
+                    pendingSeek = null
+                    drag = null
+                    if (value.optBoolean("ok")) closePanels()
+                    else toast("跳转失败，已保留原阅读位置")
+                }
+            }
+            "recovering" -> recovering = true
+            "recovered" -> recovering = false
+            "navFatal" -> {
+                recovering = false
+                loading = false
+                pendingSeek = null
+                drag = null
+                error = "阅读引擎未能恢复，请返回重试"
+            }
             "bar" -> if (panel == "") panel = "main" else if (panel != "advanced") closePanels()
             "results" -> {
                 results = msg.getJSONArray("value")
@@ -633,7 +683,7 @@ fun Reader(
         val boxHeight = maxHeight
         val touch = LocalUiSize.current.touch
         val landscape = boxWidth > boxHeight || boxHeight < 420.dp
-        val scrimActive = panel == "main" || panel == "settings" || secondary
+        val scrimActive = panel == "main" || secondary
         val panelTop = with(density) { safeTopPx.toDp() }
         val panelBottom = with(density) { safeBottomPx.toDp() }
         val panelEnd = with(density) { systemRightPx.toDp() }
@@ -661,6 +711,15 @@ fun Reader(
                     modifier = Modifier.fillMaxSize()
                 )
                 if (loading) Text("正在排版…", Modifier.align(Alignment.Center))
+                if (recovering && !loading) Surface(
+                    Modifier.align(Alignment.Center),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 0.dp,
+                    shadowElevation = if (ink) 0.dp else 2.dp
+                ) {
+                    Text("正在恢复阅读位置…", Modifier.padding(horizontal = 16.dp, vertical = 10.dp), fontSize = 14.sp)
+                }
                 if (immersive && removal==null) interaction.anchor?.let { rect ->
                     AnnotationTools(b.key,rect,marks.objects(),ink,::saveMark,
                         { if(it.str("note").isEmpty()) removeMark(it) else removal=it },
@@ -745,7 +804,7 @@ fun Reader(
         if (panel == "main") {
             ReaderPanel(
                 landscape, boxWidth, boxHeight, panelTop, panelBottom, panelEnd,
-                fraction = .60f, bottomInset = showNav, ink = ink
+                fraction = .68f, bottomInset = showNav, ink = ink
             ) {
                 Column(
                     Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
@@ -755,21 +814,39 @@ fun Reader(
                         Modifier.fillMaxWidth().heightIn(min = touch),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val dragging = drag != null
+                        val shownPercent = (drag ?: place.optDouble("percentage", 0.0).toFloat()).coerceIn(0f, 100f)
+                        val locationLabel = if (dragging)
+                            chapterPreview(chapterStarts, shownPercent, place.str("name"))
+                        else place.str("page").ifBlank { "全书进度" }
                         Text(
-                            place.str("page").ifBlank { "全书进度" }, Modifier.widthIn(min = 64.dp),
+                            locationLabel, Modifier.widthIn(min = 64.dp, max = 124.dp),
                             fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                         )
                         Slider(
-                            drag ?: place.optDouble("percentage", 0.0).toFloat(), { drag = it },
+                            shownPercent, {
+                                // A fresh drag supersedes an in-flight seek: the JS
+                                // coordinator keeps only the latest explicit target,
+                                // so an older navResult must not close this preview.
+                                pendingSeek = null
+                                drag = it.coerceIn(0f, 100f)
+                            },
                             Modifier.weight(1f).heightIn(min = touch).padding(horizontal = 8.dp), valueRange = 0f..100f,
+                            enabled = !recovering,
                             onValueChangeFinished = {
-                                drag?.let { command("fraction", it / 100f) }
-                                drag = null
-                                closePanels()
+                                drag?.let { target ->
+                                    val id = ++seekSeq
+                                    pendingSeek = id
+                                    drag = target
+                                    command(
+                                        "fraction",
+                                        JSONObject().put("fraction", target / 100f).put("id", id)
+                                    )
+                                }
                             }
                         )
                         Text(
-                            "%.1f%%".format(drag ?: place.optDouble("percentage", 0.0).toFloat()),
+                            "%.1f%%".format(shownPercent),
                             Modifier.widthIn(min = 48.dp), fontSize = 12.sp,
                             textAlign = androidx.compose.ui.text.style.TextAlign.End
                         )
@@ -798,15 +875,7 @@ fun Reader(
                     }
                     QuickReadingControls(
                         live,
-                        onChange = { next -> update(settings(next)) },
-                        onOpenDisplay = {
-                            advancedStart = "group:display"
-                            open("advanced")
-                        },
-                        onOpenMore = {
-                            advancedStart = "root"
-                            open("advanced")
-                        }
+                        onChange = { next -> update(settings(next)) }
                     )
                     HorizontalDivider(
                         Modifier.padding(vertical = 2.dp),
@@ -815,33 +884,16 @@ fun Reader(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                         MainMenuEntry("目录", Icons.AutoMirrored.Outlined.MenuBook) { open("toc") }
                         MainMenuEntry(if (darkTone) "日间" else "夜间", if (darkTone) Icons.Outlined.LightMode else Icons.Outlined.DarkMode) { toggleNight() }
-                        MainMenuEntry("排版", Icons.Outlined.Tune) { open("settings") }
                         MainMenuEntry("搜索", Icons.Outlined.Search) { open("search") }
                     }
                 }
-            }
-        }
-
-        if (panel == "settings") {
-            ReaderPanel(
-                landscape, boxWidth, boxHeight, panelTop, panelBottom, panelEnd,
-                fraction = .52f, bottomInset = showNav, ink = ink
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = touch),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("排版", Modifier.weight(1f), fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold)
-                    TextButton(
-                        { advancedStart = "group:typography"; open("advanced") },
-                        Modifier.heightIn(min = touch)
-                    ) { Text("全部设置", fontSize = 13.sp) }
-                    IconButton({ closePanels() }, Modifier.size(touch)) {
-                        Icon(Icons.Outlined.Close, "关闭排版", Modifier.size(22.dp))
-                    }
-                }
-                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
-                    TypographyControls(live, fontStore, onChange = { next -> update(settings(next)) })
+                HorizontalDivider(
+                    Modifier.padding(top = 4.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f)
+                )
+                ReadingSettingsEntry(live) {
+                    advancedStart = "root"
+                    open("advanced")
                 }
             }
         }
