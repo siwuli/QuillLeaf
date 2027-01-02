@@ -2,7 +2,7 @@
 
 QuillLeaf 是一款面向 Android 的简体中文 EPUB 阅读器。应用展示名在所有语言和启动器中统一为英文 **QuillLeaf**，界面文案保持简体中文。它不内置账号、远程书库或任何书籍：阅读内容来自用户自行导入的 EPUB，或来自用户主动连接的自托管 Grimmory 书库。
 
-本仓库对应 **QuillLeaf 1.0.0**（versionCode 15）的开放源代码。仓库只提供源码和可复现的本地验证工具，不随附 APK、签名密钥或正式发行版本。`assembleRelease` 默认输出未签名 APK，正式分发前必须由维护者使用受控发布密钥签名。
+本仓库对应 **QuillLeaf 1.0.0**（versionCode 15）的开放源代码。正式签名 APK 可从 [GitHub Releases v1.0.0](https://github.com/siwuli/QuillLeaf/releases/tag/v1.0.0) 下载，并使用同页的 `SHA256SUMS` 校验。仓库只提供源码和可复现的本地验证工具，不随附 APK 或签名密钥。`assembleRelease` 默认输出未签名 APK；正式分发前必须由维护者使用受控发布密钥签名。
 
 ## 主要功能与范围
 
@@ -192,7 +192,7 @@ python tests/check_apk.py --mode art-free --allow-optimized-resources --skip-sig
 
 ## 正式签名与发布
 
-本仓库**不包含签名密钥或口令，也没有配置 release `signingConfig`**，因此 `assembleRelease` 有意输出未签名 APK。维护者在正式分发前应使用与 Android Debug 密钥完全分离、由自己保管的受控 release 密钥，在本地或受保护的 CI 中通过安全通道注入；密钥库、口令、备份和恢复码不能提交到 Git、写入日志或随 APK 发布。应独立记录公开证书指纹，保持 `cn.siwu.reader` 包名与 versionCode 单调递增，并在受信环境验证签名、升级安装和备份恢复。未经维护者明确决定，不应把任何临时或调试密钥签名的 APK 当作正式发行版；本次 1.0.0 源码准备没有发布签名 APK、推送或 GitHub Release。
+本仓库**不包含签名密钥或口令，也没有配置 release `signingConfig`**，因此 `assembleRelease` 有意输出未签名 APK。维护者在正式分发前应使用与 Android Debug 密钥完全分离、由自己保管的受控 release 密钥，在本地或受保护的 CI 中通过安全通道注入；密钥库、口令、备份和恢复码不能提交到 Git、写入日志或随 APK 发布。应独立记录公开证书指纹，保持 `cn.siwu.reader` 包名与 versionCode 单调递增，并在受信环境验证签名、升级安装和备份恢复。未经维护者明确决定，不应把任何临时或调试密钥签名的 APK 当作正式发行版。
 
 ## 许可与第三方组件
 
